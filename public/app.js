@@ -65,7 +65,7 @@ const SAMPLE_TIERS = [
     tierIcon: '👑',
     shortStar: '5★',
     stars: '★★★★★',
-    badge: 'ORG (4K)',
+    badge: 'ORG',
     res: '4K',
     size: '18.40 GB',
     rip: 'REMUX',
