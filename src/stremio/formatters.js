@@ -18,16 +18,6 @@ export const FORMATTER_IDS = new Set([
 
 export const DEFAULT_FORMATTER = 'star-tiers';
 
-/**
- * Star Rating Rules:
- * - ORG (Original untouched file) => 5 stars (👑 ★★★★★ ORG)
- * - 4K / 2160p                    => 4 stars (💎 ★★★★☆ 4K)
- * - 1440p / 2K                    => 3.5 stars (💠 ★★★✭☆ 1440p)
- * - 1080p                         => 3 stars (🔷 ★★★☆☆ 1080p)
- * - 720p                          => 2 stars (🟢 ★★☆☆☆ 720p)
- * - 480p                          => 1.5 stars (🟡 ★✭☆☆☆ 480p)
- * - 360p                          => 1 star (🔸 ★☆☆☆☆ 360p)
- */
 export function getStarRating(stream) {
   const isOrg = Boolean(stream.isOrg) || String(stream.quality || '').toUpperCase() === 'ORG';
   const detectedFromName = stream.filename ? parseQualityFromLabel(stream.filename) : 'ORG';
