@@ -1,4 +1,4 @@
-import { parseQualityFromLabel, parseSizeToBytes } from '../providers/febbox.js';
+import { parseQualityFromLabel, parseSizeToBytes, cleanSizeLabel } from '../providers/febbox.js';
 import { getLanguageDisplay } from '../subtitles/fetcher.js';
 
 export const FORMATTER_IDS = new Set([
@@ -19,14 +19,14 @@ export const FORMATTER_IDS = new Set([
 export const DEFAULT_FORMATTER = 'star-tiers';
 
 /**
- * Star Rating Rules:
- * - ORG (Original untouched file) => 5 stars
- * - 4K / 2160p                    => 4 stars
- * - 1440p / 2K                    => 3.5 stars
- * - 1080p                         => 3 stars
- * - 720p                          => 2 stars
- * - 480p                          => 1.5 stars
- * - 360p                          => 1 star
+ * Star Rating & Distinct Visual Tier Rules:
+ * - ORG (Original untouched file) => 5 stars (👑 ★★★★★)
+ * - 4K / 2160p                    => 4 stars (💎 ★★★★☆)
+ * - 1440p / 2K                    => 3.5 stars (💠 ★★★✭☆)
+ * - 1080p                         => 3 stars (🔷 ★★★☆☆)
+ * - 720p                          => 2 stars (🟢 ★★☆☆☆)
+ * - 480p                          => 1.5 stars (🟡 ★✭☆☆☆)
+ * - 360p                          => 1 star (🔸 ★☆☆☆☆)
  */
 export function getStarRating(stream) {
   const isOrg = Boolean(stream.isOrg) || String(stream.quality || '').toUpperCase() === 'ORG';
@@ -41,8 +41,9 @@ export function getStarRating(stream) {
   if (isOrg) {
     return {
       stars: 5,
+      tierIcon: '👑',
       starIcons: '★★★★★',
-      starLabel: '5★ ORG',
+      shortStar: '5★',
       badge: effectiveRes !== 'Original' ? `ORG (${effectiveRes})` : 'ORG',
       effectiveRes,
     };
@@ -50,21 +51,21 @@ export function getStarRating(stream) {
 
   const q = String(effectiveRes || '').toLowerCase();
   if (q === '4k' || q === '2160p') {
-    return { stars: 4, starIcons: '★★★★☆', starLabel: '4★ 4K', badge: '4K', effectiveRes: '4K' };
+    return { stars: 4, tierIcon: '💎', starIcons: '★★★★☆', shortStar: '4★', badge: '4K', effectiveRes: '4K' };
   }
   if (q === '1440p' || q === '2k') {
-    return { stars: 3.5, starIcons: '★★★✭☆', starLabel: '3.5★ 1440p', badge: '1440p', effectiveRes: '1440p' };
+    return { stars: 3.5, tierIcon: '💠', starIcons: '★★★✭☆', shortStar: '3.5★', badge: '1440p', effectiveRes: '1440p' };
   }
   if (q === '1080p') {
-    return { stars: 3, starIcons: '★★★☆☆', starLabel: '3★ 1080p', badge: '1080p', effectiveRes: '1080p' };
+    return { stars: 3, tierIcon: '🔷', starIcons: '★★★☆☆', shortStar: '3★', badge: '1080p', effectiveRes: '1080p' };
   }
   if (q === '720p') {
-    return { stars: 2, starIcons: '★★☆☆☆', starLabel: '2★ 720p', badge: '720p', effectiveRes: '720p' };
+    return { stars: 2, tierIcon: '🟢', starIcons: '★★☆☆☆', shortStar: '2★', badge: '720p', effectiveRes: '720p' };
   }
   if (q === '480p') {
-    return { stars: 1.5, starIcons: '★✭☆☆☆', starLabel: '1.5★ 480p', badge: '480p', effectiveRes: '480p' };
+    return { stars: 1.5, tierIcon: '🟡', starIcons: '★✭☆☆☆', shortStar: '1.5★', badge: '480p', effectiveRes: '480p' };
   }
-  return { stars: 1, starIcons: '★☆☆☆☆', starLabel: '1★ 360p', badge: effectiveRes || '360p', effectiveRes: effectiveRes || '360p' };
+  return { stars: 1, tierIcon: '🔸', starIcons: '★☆☆☆☆', shortStar: '1★', badge: effectiveRes || '360p', effectiveRes: effectiveRes || '360p' };
 }
 
 export function extractMediaTags(stream, cleanTitle, addonLabel) {
@@ -72,14 +73,14 @@ export function extractMediaTags(stream, cleanTitle, addonLabel) {
   const upper = filename.toUpperCase();
   const star = getStarRating(stream);
 
-  let rip = '';
+  let rip = 'WEB';
   if (upper.includes('REMUX')) rip = 'REMUX';
+  else if (upper.includes('BLURAY') || upper.includes('BDRIP')) rip = 'BluRay';
   else if (upper.includes('WEB-DL') || upper.includes('WEBDL')) rip = 'WEB-DL';
   else if (upper.includes('WEBRIP')) rip = 'WEBRip';
-  else if (upper.includes('BLURAY') || upper.includes('BDRIP')) rip = 'BluRay';
   else if (upper.includes('HDRIP')) rip = 'HDRip';
 
-  let codec = '';
+  let codec = 'H.264';
   if (upper.includes('AV1')) codec = 'AV1';
   else if (upper.includes('H265') || upper.includes('X265') || upper.includes('HEVC')) codec = 'HEVC';
   else if (upper.includes('H264') || upper.includes('X264') || upper.includes('AVC')) codec = 'H.264';
@@ -101,6 +102,7 @@ export function extractMediaTags(stream, cleanTitle, addonLabel) {
   else if (upper.includes('AAC')) audio.push('AAC');
   if (upper.includes('7.1')) audio.push('7.1');
   else if (upper.includes('5.1')) audio.push('5.1');
+  const audioLabel = audio.length > 0 ? audio.join(' ') : 'AAC 2.0';
 
   const extMatch = filename.match(/\.(mkv|mp4|avi|m3u8|webm)$/i);
   const ext = extMatch ? extMatch[1].toUpperCase() : stream.isHls ? 'M3U8' : 'MP4';
@@ -111,23 +113,24 @@ export function extractMediaTags(stream, cleanTitle, addonLabel) {
   if (upper.includes('TAMIL')) langs.push('Tamil');
   if (upper.includes('MALAYALAM')) langs.push('Malayalam');
   if (upper.includes('ENGLISH') || upper.includes('.ENG.')) langs.push('English');
-  if (upper.includes('DUAL')) langs.push('Dual Audio');
-  if (upper.includes('MULTI')) langs.push('Multi Audio');
+  if (upper.includes('DUAL')) langs.push('Dual');
+  if (upper.includes('MULTI')) langs.push('Multi');
 
   const groupMatch = filename.match(/-([A-Za-z0-9]+)(?:\.[a-z0-9]{2,4})?$/);
-  const group = groupMatch ? groupMatch[1].toUpperCase() : '';
+  const group = groupMatch ? groupMatch[1].toUpperCase() : stream.engine || 'FEBSHOW';
   const brand = addonLabel ? `FebShow (${addonLabel})` : 'FebShow';
+  const sizeLabel = cleanSizeLabel(stream.size) || 'N/A';
 
   return {
     filename,
     star,
     quality: star.badge,
     effectiveRes: star.effectiveRes,
-    size: stream.size || null,
+    sizeLabel,
     rip,
     codec,
     hdr,
-    audio,
+    audioLabel,
     ext,
     langs,
     group,
@@ -137,8 +140,8 @@ export function extractMediaTags(stream, cleanTitle, addonLabel) {
 }
 
 function summarizeSubs(subtitles) {
-  if (!Array.isArray(subtitles) || subtitles.length === 0) return '';
-  const uniqueLangs = [...new Set(subtitles.map((s) => getLanguageDisplay(s.lang)))].slice(0, 4);
+  if (!Array.isArray(subtitles) || subtitles.length === 0) return '💬 Subs: None';
+  const uniqueLangs = [...new Set(subtitles.map((s) => getLanguageDisplay(s.lang)))].slice(0, 3);
   return `💬 Subs: ${uniqueLangs.join(', ')}`;
 }
 
@@ -154,142 +157,143 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
   const m = extractMediaTags(stream, cleanTitle, addonLabel);
   const subSummary = summarizeSubs(subtitles);
   const modeTag = m.isHls ? '📡 HLS' : '⚡ Direct';
+  const videoSpecs = [m.rip, m.codec, ...m.hdr].filter(Boolean).join(' • ');
 
   switch (formatter) {
+    // 1. DEFAULT: Star Rating Tiers (Distinct Tier Icons + Uniform 3-Line Layout)
     case 'star-tiers': {
-      const specLine = [m.size ? `💾 ${m.size}` : null, m.rip, m.codec, ...m.hdr, m.audio.length ? `🔊 ${m.audio.join(' ')}` : null]
-        .filter(Boolean)
-        .join(' • ');
-      const footLine = [modeTag, subSummary, m.langs.length ? `🎧 ${m.langs.join('/')}` : null].filter(Boolean).join(' • ');
       return {
-        name: `${m.brand}\n${m.star.starIcons} ${m.star.badge}`,
-        title: [cleanTitle || cleanDisplayFilename(m.filename), specLine, footLine].filter(Boolean).join('\n'),
+        name: `${m.star.tierIcon} ${m.star.shortStar} ${m.star.badge} • ${m.brand}\n${m.star.starIcons}`,
+        title: [
+          `🎬 ${cleanTitle || cleanDisplayFilename(m.filename)}`,
+          `💾 ${m.sizeLabel}  |  🎞️ ${videoSpecs}  |  🔊 ${m.audioLabel}`,
+          `${modeTag}  •  ${subSummary}  •  🏷️ ${m.group}`,
+        ].join('\n'),
       };
     }
 
+    // 2. Star Cinema Pro (Full Technical Specs + Release Filename)
     case 'star-cinema': {
-      const visualLine = [m.star.badge, m.rip, m.codec, ...m.hdr].filter(Boolean).join(' · ');
-      const soundLine = [...m.audio, ...m.langs].filter(Boolean).join(' · ');
-      const metaLine = [m.size ? `📦 ${m.size}` : null, `💿 ${m.ext}`, m.group ? `🏷️ ${m.group}` : null, subSummary]
-        .filter(Boolean)
-        .join('  ');
       return {
-        name: `${m.star.starIcons} ${m.star.badge}\n${m.brand}`,
-        title: [`🎞️ ${visualLine}`, soundLine ? `🔊 ${soundLine}` : null, metaLine, `📄 ${m.filename}`]
-          .filter(Boolean)
-          .join('\n'),
+        name: `${m.star.tierIcon} ${m.star.starIcons} ${m.star.badge}\n${m.brand}`,
+        title: [
+          `🎞️ ${m.star.badge} · ${videoSpecs} · 🔊 ${m.audioLabel}`,
+          `📦 ${m.sizeLabel}  💿 ${m.ext}  🏷️ ${m.group}  ${subSummary}`,
+          `📄 ${m.filename}`,
+        ].join('\n'),
       };
     }
 
+    // 3. Star Compact Badge
     case 'star-compact': {
-      const details = [m.size, m.codec, ...m.hdr, subSummary].filter(Boolean).join(' · ');
       return {
-        name: `${m.star.starIcons} ${m.star.badge}`,
-        title: [cleanTitle || m.brand, details].filter(Boolean).join('\n'),
+        name: `${m.star.tierIcon} ${m.star.shortStar} ${m.star.badge}`,
+        title: [
+          cleanTitle || m.brand,
+          `💾 ${m.sizeLabel} • ${videoSpecs} • ${m.audioLabel}`,
+          `${modeTag} • ${subSummary}`,
+        ].join('\n'),
       };
     }
 
+    // 4. AIOStreams / Debrid Pro
     case 'aiostreams': {
-      const topSpecs = [m.star.starIcons, m.size, m.rip, m.codec, ...m.hdr].filter(Boolean).join(' • ');
-      const audioSpecs = [...m.audio, ...m.langs, subSummary].filter(Boolean).join(' • ');
       return {
-        name: `${modeTag} | ${m.brand}\n${m.star.badge}`,
-        title: [cleanTitle ? `🎬 ${cleanTitle}` : null, `📊 ${topSpecs}`, audioSpecs ? `🎧 ${audioSpecs}` : null, `📁 ${m.filename}`]
-          .filter(Boolean)
-          .join('\n'),
+        name: `${m.star.tierIcon} ${modeTag} | ${m.star.badge}\n${m.brand} (${m.star.shortStar})`,
+        title: [
+          `🎬 ${cleanTitle || cleanDisplayFilename(m.filename)}`,
+          `📊 ${m.star.starIcons} • 💾 ${m.sizeLabel} • ${videoSpecs}`,
+          `🎧 ${m.audioLabel}${m.langs.length ? ` (${m.langs.join('/')})` : ''} • ${subSummary}`,
+          `📁 ${m.filename}`,
+        ].join('\n'),
       };
     }
 
+    // 5. FebBox Repo: Minimal
     case 'minimal':
-      return { name: m.effectiveRes, title: '' };
+      return { name: `${m.star.tierIcon} ${m.effectiveRes}`, title: '' };
 
+    // 6. FebBox Repo: Balanced
     case 'balanced':
-      return { name: cleanTitle || m.brand, title: m.effectiveRes };
+      return { name: cleanTitle || m.brand, title: `${m.star.tierIcon} ${m.effectiveRes} • 💾 ${m.sizeLabel}` };
 
+    // 7. FebBox Repo: Standard
     case 'standard': {
-      const extras = [m.size, ...m.hdr, m.codec, ...m.audio, subSummary].filter(Boolean).join(' · ');
       return {
-        name: cleanTitle || m.brand,
-        title: [m.effectiveRes + (m.isHls ? ' · HLS' : ''), extras, m.isHls ? '⚠ HLS stream may not seek cleanly' : null]
-          .filter(Boolean)
-          .join('\n'),
+        name: `${m.star.tierIcon} ${cleanTitle || m.brand}`,
+        title: [
+          `${m.effectiveRes}${m.isHls ? ' · HLS' : ''} • 💾 ${m.sizeLabel}`,
+          `${videoSpecs} • 🔊 ${m.audioLabel}`,
+          subSummary,
+        ].join('\n'),
       };
     }
 
+    // 8. FebBox Repo: Detailed
     case 'detailed': {
-      const extras = [m.size, ...m.hdr, m.codec, ...m.audio, subSummary].filter(Boolean).join(' · ');
       return {
-        name: `${m.brand} ${m.effectiveRes}${m.isHls ? ' · HLS' : ''}`.trim(),
-        title: [cleanDisplayFilename(m.filename), extras, m.isHls ? '⚠ HLS stream may not seek cleanly' : null]
-          .filter(Boolean)
-          .join('\n'),
+        name: `${m.star.tierIcon} ${m.brand} ${m.effectiveRes}${m.isHls ? ' · HLS' : ''}`.trim(),
+        title: [
+          cleanDisplayFilename(m.filename),
+          `💾 ${m.sizeLabel} · ${videoSpecs} · ${m.audioLabel}`,
+          subSummary,
+        ].join('\n'),
       };
     }
 
+    // 9. Nuvio ShowBox Repo: PawPlay OTT Style
     case 'pawplay': {
-      const tags = [m.quality, m.rip, m.codec, m.ext].filter(Boolean);
-      const lines = [
-        `🍿 ${m.filename}`,
-        `🎞️ ${tags.join(' • ')}`,
-        `🚀 Source: ${m.brand}`,
-        m.size ? `💾 ${m.size}` : null,
-        m.langs.length ? `🎧 Audio: ${m.langs.join(', ')}` : null,
-        subSummary || null,
-      ].filter(Boolean);
       return {
-        name: `🎬 ${m.brand} • ${m.quality}`,
-        title: lines.join('\n'),
+        name: `${m.star.tierIcon} ${m.brand} • ${m.quality}`,
+        title: [
+          `🍿 ${m.filename}`,
+          `🎞️ ${m.quality} • ${videoSpecs} • ${m.ext}`,
+          `💾 ${m.sizeLabel} • 🔊 ${m.audioLabel}`,
+          `${subSummary} • 🚀 ${m.brand}`,
+        ].join('\n'),
       };
     }
 
+    // 10. Nuvio ShowBox Repo: Core Nexus Uniform
     case 'nexus': {
       const upperLabel = addonLabel ? addonLabel.toUpperCase() : 'FEBSHOW';
-      const specLine = [m.rip, m.codec, ...m.hdr].filter(Boolean).join(' • ');
-      const audioLine = [...m.audio, ...m.langs].filter(Boolean).join(' ');
-      const lines = [
-        `🚀 INSTANT ✅ FEBBOX${m.group ? ` 🏷️ ${m.group}` : ''}`,
-        specLine ? `🎬 🍿 ${specLine}` : `🎬 🍿 ${m.ext || 'STREAM'}`,
-        audioLine ? `🎛️ 🎶 ${audioLine}` : null,
-        `📁 ${m.filename}`,
-        `${m.size ? `💾 ${m.size} ` : ''}${subSummary ? `${subSummary} ` : ''}🔍 ${m.brand}`,
-      ].filter(Boolean);
       return {
-        name: `🖥️ ${m.effectiveRes.toUpperCase()} ⚡ ${upperLabel}`,
-        title: lines.join('\n'),
+        name: `${m.star.tierIcon} ${m.effectiveRes.toUpperCase()} ⚡ ${upperLabel}`,
+        title: [
+          `🚀 INSTANT ✅ FEBBOX 🏷️ ${m.group}`,
+          `🎬 🍿 ${videoSpecs} • 💿 ${m.ext}`,
+          `🎛️ 🎶 ${m.audioLabel}${m.langs.length ? ` ${m.langs.join(' ')}` : ''}`,
+          `📁 ${m.filename}`,
+          `💾 ${m.sizeLabel} • ${subSummary} • 🔍 ${m.brand}`,
+        ].join('\n'),
       };
     }
 
+    // 11. Nuvio ShowBox Repo: RB3 Clean V4
     case 'rb3': {
-      const videoLine = [...m.hdr, m.codec, m.ext].filter(Boolean).join(' • ');
-      const audioLine = [...m.audio, ...m.langs].filter(Boolean).join(' ');
-      const lines = [
-        `📁 ${m.filename}`,
-        videoLine ? `🎬 ${videoLine}` : null,
-        audioLine ? `🔮 ${audioLine}` : null,
-        `${m.size ? `💾 ${m.size}` : '💾 Direct'}${m.group ? ` 🏷️ ${m.group}` : ''}${subSummary ? ` • ${subSummary}` : ''}`,
-        `🔍 ${m.brand}`,
-      ].filter(Boolean);
       return {
-        name: `FS ⚡ ${m.quality}${m.rip ? ` ${m.rip}` : ''}`,
-        title: lines.join('\n'),
+        name: `${m.star.tierIcon} FS ⚡ ${m.quality} ${m.rip}`,
+        title: [
+          `📁 ${m.filename}`,
+          `🎬 ${videoSpecs} • ${m.ext}`,
+          `🔮 ${m.audioLabel}`,
+          `💾 ${m.sizeLabel} 🏷️ ${m.group} • ${subSummary}`,
+          `🔍 ${m.brand}`,
+        ].join('\n'),
       };
     }
 
+    // 12. Nuvio ShowBox Repo: Cinema Card
     case 'cinema':
     default: {
-      const visualLine = [m.quality, m.rip, m.codec, ...m.hdr].filter(Boolean).join(' · ');
-      const soundLine = [...m.audio, ...m.langs].filter(Boolean).join(' · ');
-      const footParts = [
-        m.size ? `📦 ${m.size}` : null,
-        m.ext ? `💿 ${m.ext}` : null,
-        m.group ? `🏷️ ${m.group}` : null,
-        subSummary || null,
-      ].filter(Boolean);
       return {
-        name: `🎬 ${m.brand}`,
-        title: [`🎞️ ${visualLine}`, soundLine ? `🔊 ${soundLine}` : null, footParts.length ? footParts.join('  ') : null, `📄 ${m.filename}`]
-          .filter(Boolean)
-          .join('\n'),
+        name: `${m.star.tierIcon} ${m.brand} (${m.quality})`,
+        title: [
+          `🎞️ ${m.quality} · ${videoSpecs}`,
+          `🔊 ${m.audioLabel}${m.langs.length ? ` · ${m.langs.join(' · ')}` : ''}`,
+          `📦 ${m.sizeLabel}  💿 ${m.ext}  🏷️ ${m.group}  ${subSummary}`,
+          `📄 ${m.filename}`,
+        ].join('\n'),
       };
     }
   }
