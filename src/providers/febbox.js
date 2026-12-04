@@ -233,14 +233,17 @@ function decodeHtmlEntities(str) {
     .replace(/&gt;/g, '>');
 }
 
+/**
+ * Extract every quality row containing `data-url="..."` regardless of tag or class name.
+ */
 export function parseQualityListHtml(html) {
   if (!html || typeof html !== 'string') return [];
   const out = [];
-  const divOpenRe = /<div\b([^>]*\bclass\s*=\s*["'][^"']*\bfile_quality\b[^"']*["'][^>]*)>/gi;
+  const tagRe = /<([a-z0-9]+)\b([^>]*\bdata-url\s*=\s*["'][^"']+["'][^>]*)>/gi;
   const matches = [];
   let m;
-  while ((m = divOpenRe.exec(html)) !== null) {
-    matches.push({ index: m.index, endOfOpenTag: m.index + m[0].length, attrs: m[1] });
+  while ((m = tagRe.exec(html)) !== null) {
+    matches.push({ index: m.index, endOfOpenTag: m.index + m[0].length, attrs: m[2] });
   }
 
   for (let i = 0; i < matches.length; i++) {
@@ -248,9 +251,7 @@ export function parseQualityListHtml(html) {
     const nextStart = i + 1 < matches.length ? matches[i + 1].index : html.length;
     const innerHtml = html.slice(cur.endOfOpenTag, nextStart);
 
-    const urlMatch =
-      cur.attrs.match(/data-url\s*=\s*["']([^"']+)["']/i) ||
-      innerHtml.match(/data-url\s*=\s*["']([^"']+)["']/i);
+    const urlMatch = cur.attrs.match(/data-url\s*=\s*["']([^"']+)["']/i);
     if (!urlMatch) continue;
     let url = decodeHtmlEntities(urlMatch[1]).trim();
     if (url.startsWith('//')) url = `https:${url}`;
@@ -313,11 +314,6 @@ async function listAllFiles({ token, shareKey, debugOut = null }, parentId = 0, 
   return all;
 }
 
-/**
- * Query /console/video_quality_list?fid=<fid> (matching febbox-addon's client.js)
- * with Referer set to the share page so all transcoded tiers (4K/1080p/720p/360p)
- * plus ORG are returned. Falls back to including share_key if empty.
- */
 async function getVideoQualityLinks({ token, shareKey, fid, debugOut = null }) {
   const reqHeaders = {
     'User-Agent': USER_AGENT,
@@ -327,7 +323,7 @@ async function getVideoQualityLinks({ token, shareKey, fid, debugOut = null }) {
     Cookie: `ui=${token}`,
   };
 
-  const primaryUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}`;
+  const primaryUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}&share_key=${encodeURIComponent(shareKey)}`;
   const resp = await fetch(primaryUrl, { headers: reqHeaders });
   if (debugOut) debugOut.qualityStatus = resp.status;
   if (resp.ok) {
@@ -342,7 +338,7 @@ async function getVideoQualityLinks({ token, shareKey, fid, debugOut = null }) {
     }
   }
 
-  const fallbackUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}&share_key=${encodeURIComponent(shareKey)}`;
+  const fallbackUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}`;
   const fallbackResp = await fetch(fallbackUrl, { headers: reqHeaders });
   if (!fallbackResp.ok) return '';
   const fallbackData = await fallbackResp.json();
