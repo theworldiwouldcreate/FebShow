@@ -1,12 +1,11 @@
 import { parseQualityFromLabel, parseQualityListHtml, parseSizeToBytes } from './febbox.js';
 
 const DEFAULT_API_BASE = 'https://id-mapping-api-showbox-proxy.hf.space/api/media';
-const WORKING_HEADERS = {
+const GET_HEADERS = {
   'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  'Accept': 'application/json',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'Accept': 'application/json, text/plain, */*',
   'Accept-Language': 'en-US,en;q=0.9',
-  'Content-Type': 'application/json',
 };
 
 function formatFileSize(sizeStr) {
@@ -21,22 +20,27 @@ function formatFileSize(sizeStr) {
 }
 
 async function fetchProxyWithRetry(url) {
+  let lastStatus = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const resp = await fetch(url, { headers: WORKING_HEADERS });
-      if (resp.ok) return await resp.json();
+      const resp = await fetch(url, { headers: GET_HEADERS });
+      lastStatus = resp.status;
+      if (resp.ok) {
+        const data = await resp.json();
+        return { data, status: resp.status };
+      }
       if (resp.status >= 500 && attempt === 0) {
         await new Promise((r) => setTimeout(r, 1500));
         continue;
       }
-      return null;
+      return { data: null, status: resp.status };
     } catch {
       if (attempt === 0) {
         await new Promise((r) => setTimeout(r, 1000));
       }
     }
   }
-  return null;
+  return { data: null, status: lastStatus || 'network_error' };
 }
 
 async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeNum, token) {
@@ -44,7 +48,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
   try {
     const boxType = mediaType === 'tv' ? 2 : 1;
     const sharePageUrl = `https://www.febbox.com/mbp/to_share_page?box_type=${boxType}&mid=${encodeURIComponent(showboxId)}&json=1`;
-    const shareRes = await fetch(sharePageUrl, { headers: WORKING_HEADERS }).then((r) => r.json());
+    const shareRes = await fetch(sharePageUrl, { headers: GET_HEADERS }).then((r) => r.json());
     if (!shareRes || shareRes.code !== 1 || !shareRes.data) return [];
 
     const shareLink = shareRes.data.share_link || shareRes.data.shareLink;
@@ -52,7 +56,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
     const shareKey = shareLink.split('/').filter(Boolean).pop();
 
     const listUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}`;
-    const listRes = await fetch(listUrl, { headers: { 'Accept-Language': 'en', 'User-Agent': WORKING_HEADERS['User-Agent'] } }).then((r) => r.json());
+    const listRes = await fetch(listUrl, { headers: GET_HEADERS }).then((r) => r.json());
     if (!listRes || listRes.code !== 1 || !Array.isArray(listRes.data?.file_list)) return [];
 
     let fids = [];
@@ -65,7 +69,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
       );
       if (!seasonFolder) return [];
       const seasonListUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&parent_id=${seasonFolder.fid}&page=1`;
-      const seasonRes = await fetch(seasonListUrl, { headers: { 'Accept-Language': 'en', 'User-Agent': WORKING_HEADERS['User-Agent'] } }).then((r) => r.json());
+      const seasonRes = await fetch(seasonListUrl, { headers: GET_HEADERS }).then((r) => r.json());
       if (!seasonRes || seasonRes.code !== 1 || !Array.isArray(seasonRes.data?.file_list)) return [];
 
       const sPad = String(seasonNum).padStart(2, '0');
@@ -84,13 +88,13 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
       Connection: 'keep-alive',
       Range: 'bytes=0-',
       Referer: 'https://www.febbox.com/',
-      'User-Agent': WORKING_HEADERS['User-Agent'],
+      'User-Agent': GET_HEADERS['User-Agent'],
     };
 
     for (const file of fids) {
       const qualityUrl = `https://www.febbox.com/console/video_quality_list?fid=${encodeURIComponent(file.fid)}&share_key=${encodeURIComponent(shareKey)}`;
       const qualityRes = await fetch(qualityUrl, {
-        headers: { Cookie: `ui=${token}`, 'User-Agent': WORKING_HEADERS['User-Agent'] },
+        headers: { Cookie: `ui=${token}`, 'User-Agent': GET_HEADERS['User-Agent'] },
       })
         .then((r) => r.json())
         .catch(() => null);
@@ -122,7 +126,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
   return streams;
 }
 
-export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, season, episode, ossGroup }) {
+export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, season, episode, ossGroup, debugOut = null }) {
   if (!tmdbInfo?.tmdbId || !token) return [];
   const mediaType = stremioType === 'series' ? 'tv' : 'movie';
 
@@ -138,7 +142,13 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
   const streams = [];
   let showboxId = null;
 
-  const data = await fetchProxyWithRetry(proxyUrl);
+  const { data, status } = await fetchProxyWithRetry(proxyUrl);
+  if (debugOut) {
+    debugOut.proxyStatus = status;
+    debugOut.proxySuccess = Boolean(data?.success);
+    debugOut.proxyKeys = data ? Object.keys(data) : [];
+  }
+
   if (data) {
     showboxId = data.id || data.mid || data.data?.id || data.data?.mid || null;
 
