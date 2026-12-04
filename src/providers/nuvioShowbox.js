@@ -1,4 +1,4 @@
-import { parseQualityFromLabel, parseQualityListHtml, parseSizeToBytes } from './febbox.js';
+import { parseQualityFromLabel, parseQualityListHtml, parseSizeToBytes, cleanSizeLabel } from './febbox.js';
 
 const DEFAULT_API_BASE = 'https://id-mapping-api-showbox-proxy.hf.space/api/media';
 const GET_HEADERS = {
@@ -7,17 +7,6 @@ const GET_HEADERS = {
   'Accept': 'application/json, text/plain, */*',
   'Accept-Language': 'en-US,en;q=0.9',
 };
-
-function formatFileSize(sizeStr) {
-  if (!sizeStr) return null;
-  if (typeof sizeStr === 'string' && /(GB|MB|KB)/i.test(sizeStr)) return sizeStr;
-  if (typeof sizeStr === 'number') {
-    const gb = sizeStr / (1024 * 1024 * 1024);
-    if (gb >= 1) return `${gb.toFixed(2)} GB`;
-    return `${(sizeStr / (1024 * 1024)).toFixed(2)} MB`;
-  }
-  return String(sizeStr);
-}
 
 async function fetchProxyWithRetry(url) {
   let lastStatus = null;
@@ -71,7 +60,12 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
 
     let fids = [];
     if (mediaType === 'movie') {
-      fids = listRes.data.file_list.filter((f) => !f.is_dir);
+      const files = listRes.data.file_list.filter((f) => !f.is_dir);
+      const mainFiles = files.filter((f) => {
+        const bytes = parseSizeToBytes(f.file_size || f.size);
+        return bytes >= 60 * 1024 * 1024 && !/\b(sample|trailer|teaser)\b/i.test(f.file_name || '');
+      });
+      fids = mainFiles.length > 0 ? mainFiles : files;
     } else {
       const seasonName = `season ${seasonNum}`;
       const seasonFolder = listRes.data.file_list.find(
@@ -117,7 +111,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
         const isHls = /\.m3u8(\?|$)/i.test(q.url);
         const rawUpper = String(q.rawQuality || '').toUpperCase();
         const isOrg = rawUpper === 'ORG' || rawUpper === 'ORIGINAL' || q.quality === 'ORG';
-        const sizeStr = q.size || formatFileSize(file.file_size) || null;
+        const sizeStr = cleanSizeLabel(q.size) || (isOrg ? cleanSizeLabel(file.file_size || file.size) : null);
         const sizeBytes = parseSizeToBytes(sizeStr);
         streams.push({
           url: q.url,
@@ -172,12 +166,20 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
       }
 
       for (const version of data.versions) {
-        const verSize = version.size || null;
+        const verSize = cleanSizeLabel(version.size);
         const linkList = Array.isArray(version.links)
           ? version.links
           : version.url
           ? [{ url: version.url, quality: version.quality, size: version.size }]
           : [];
+
+        // Find any valid size across links in this version so ORG and transcoded tiers can share it if needed
+        const knownOrgSize =
+          verSize ||
+          linkList
+            .map((l) => cleanSizeLabel(l.size))
+            .find((s) => s !== null) ||
+          null;
 
         for (const link of linkList) {
           if (!link.url) continue;
@@ -185,8 +187,12 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
           const rawQualUpper = String(link.quality || '').toUpperCase();
           const normQual = parseQualityFromLabel(link.quality || version.name || 'ORG');
           const isOrg = rawQualUpper === 'ORG' || rawQualUpper === 'ORIGINAL' || normQual === 'ORG';
-          const sizeStr = formatFileSize(link.size || verSize);
+          const sizeStr = cleanSizeLabel(link.size) || (isOrg ? knownOrgSize : null);
           const sizeBytes = parseSizeToBytes(sizeStr);
+
+          // Skip < 60 MB trailers/samples on movies
+          if (mediaType === 'movie' && sizeBytes < 60 * 1024 * 1024) continue;
+
           streams.push({
             url: link.url,
             quality: normQual,
