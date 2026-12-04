@@ -65,7 +65,6 @@ export default {
     const pathname = url.pathname;
     const baseUrl = `${url.protocol}//${url.host}`;
 
-    // Health check
     if (pathname === '/health') {
       return jsonResponse({
         ok: true,
@@ -75,17 +74,14 @@ export default {
       });
     }
 
-    // Redirect /configure and /:token/configure to root config page
     if (pathname === '/configure' || /^\/[^/]+\/configure$/.test(pathname)) {
       return Response.redirect(`${baseUrl}/`, 302);
     }
 
-    // Root unconfigured manifest
     if (pathname === '/manifest.json') {
       return jsonResponse(buildManifest({ isConfigured: false, baseUrl }));
     }
 
-    // API: Validate FebBox UI cookie & fetch remaining quota
     if (pathname === '/api/validate-token' && request.method === 'POST') {
       try {
         const body = await request.json();
@@ -100,7 +96,6 @@ export default {
       }
     }
 
-    // API: Generate encrypted AES-256-GCM config token
     if (pathname === '/api/create-config' && request.method === 'POST') {
       try {
         const body = await request.json();
@@ -145,7 +140,37 @@ export default {
       }
     }
 
-    // Route: /:configToken/manifest.json
+    // Diagnostic endpoint: /:configToken/debug?id=tt0111161&type=movie
+    const debugMatch = pathname.match(/^\/([^/]+)\/debug$/);
+    if (debugMatch) {
+      const cfg = await decodeConfigToken(debugMatch[1], env.CONFIG_SECRET);
+      if (!cfg?.t) {
+        return jsonResponse({
+          ok: false,
+          reason: 'Token decryption failed — regenerate your install link on the home page now that CONFIG_SECRET is set.',
+        });
+      }
+      const testId = url.searchParams.get('id') || 'tt0111161';
+      const testType = url.searchParams.get('type') || 'movie';
+      const parsedId = parseStremioId(testId);
+      const meta = await resolveMediaMeta(parsedId, testType, env.TMDB_API_KEY);
+      const quota = await checkFebboxQuota(cfg.t);
+      const [fbRes, sbRes] = await Promise.allSettled([
+        meta ? resolveFebboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, playbackMode: cfg.pm || 'both' }) : Promise.resolve([]),
+        meta ? resolveNuvioShowboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, ossGroup: cfg.oss || '' }) : Promise.resolve([]),
+      ]);
+      return jsonResponse({
+        ok: true,
+        engineMode: cfg.em || 'dual',
+        formatter: cfg.f || DEFAULT_FORMATTER,
+        quotaValid: quota.isValid,
+        quotaMessage: quota.message || null,
+        meta,
+        febboxCount: fbRes.status === 'fulfilled' ? fbRes.value.length : 0,
+        showboxCount: sbRes.status === 'fulfilled' ? sbRes.value.length : 0,
+      });
+    }
+
     const manifestMatch = pathname.match(/^\/([^/]+)\/manifest\.json$/);
     if (manifestMatch) {
       const cfg = await decodeConfigToken(manifestMatch[1], env.CONFIG_SECRET);
@@ -158,7 +183,6 @@ export default {
       );
     }
 
-    // Route: /:configToken/subtitles/:type/:id.json
     const subsMatch = pathname.match(/^\/([^/]+)\/subtitles\/(movie|series)\/([^/]+?)\.json$/);
     if (subsMatch) {
       const [, configToken, type, rawId] = subsMatch;
@@ -185,7 +209,6 @@ export default {
       return jsonResponse({ subtitles });
     }
 
-    // Route: /:configToken/stream/:type/:id.json
     const streamMatch = pathname.match(/^\/([^/]+)\/stream\/(movie|series)\/([^/]+?)\.json$/);
     if (streamMatch) {
       const [, configToken, type, rawId] = streamMatch;
@@ -292,7 +315,6 @@ export default {
       return jsonResponse({ streams });
     }
 
-    // Serve static frontend assets (index.html, styles.css, app.js, logo.png)
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
