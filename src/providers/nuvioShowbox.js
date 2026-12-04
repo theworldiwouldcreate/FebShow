@@ -1,18 +1,19 @@
 import { parseQualityFromLabel, parseQualityListHtml, parseSizeToBytes, cleanSizeLabel } from './febbox.js';
 
 const DEFAULT_API_BASE = 'https://id-mapping-api-showbox-proxy.hf.space/api/media';
-const GET_HEADERS = {
+const WORKING_HEADERS = {
   'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-  'Accept': 'application/json, text/plain, */*',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  'Accept': 'application/json',
   'Accept-Language': 'en-US,en;q=0.9',
+  'Content-Type': 'application/json',
 };
 
 async function fetchProxyWithRetry(url) {
   let lastStatus = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const resp = await fetch(url, { headers: GET_HEADERS });
+      const resp = await fetch(url, { headers: WORKING_HEADERS });
       lastStatus = resp.status;
       if (resp.ok) {
         const data = await resp.json();
@@ -32,54 +33,38 @@ async function fetchProxyWithRetry(url) {
   return { data: null, status: lastStatus || 'network_error' };
 }
 
-function normalizeVersionLinks(version) {
-  const out = [];
-  if (!version || typeof version !== 'object') return out;
+function collectLinksDeep(node, inheritedQuality = null, out = [], seen = new Set()) {
+  if (!node || typeof node !== 'object') return out;
 
-  const containers = [version.links, version.qualities, version.streams, version.files];
-  for (const container of containers) {
-    if (Array.isArray(container)) {
-      for (const item of container) {
-        if (typeof item === 'string' && item.startsWith('http')) {
-          out.push({ url: item, quality: null, size: null });
-        } else if (item && typeof item === 'object') {
-          const u = item.url || item.file || item.src || item.link || item.streamUrl;
-          if (u) {
-            out.push({
-              url: u,
-              quality: item.quality || item.label || item.res || item.resolution || null,
-              size: item.size || item.fileSize || null,
-            });
-          }
-        }
-      }
-    } else if (container && typeof container === 'object') {
-      for (const [qualKey, val] of Object.entries(container)) {
-        if (typeof val === 'string' && val.startsWith('http')) {
-          out.push({ url: val, quality: qualKey, size: null });
-        } else if (val && typeof val === 'object') {
-          const u = val.url || val.file || val.src || val.link;
-          if (u) {
-            out.push({
-              url: u,
-              quality: val.quality || val.label || qualKey,
-              size: val.size || val.fileSize || null,
-            });
-          }
-        }
-      }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectLinksDeep(item, inheritedQuality, out, seen);
     }
+    return out;
   }
 
-  const directUrl = version.url || version.file || version.src || version.link;
-  if (out.length === 0 && typeof directUrl === 'string' && directUrl.startsWith('http')) {
+  const rawUrl = node.url || node.file || node.src || node.link || node.streamUrl;
+  const qual = node.quality || node.label || node.res || node.resolution || inheritedQuality;
+  if (typeof rawUrl === 'string' && rawUrl.startsWith('http') && !seen.has(rawUrl)) {
+    seen.add(rawUrl);
     out.push({
-      url: directUrl,
-      quality: version.quality || version.label || null,
-      size: version.size || null,
+      url: rawUrl,
+      quality: qual,
+      size: node.size || node.fileSize || null,
     });
   }
 
+  for (const [k, v] of Object.entries(node)) {
+    if (!v || typeof v !== 'object') {
+      if (typeof v === 'string' && v.startsWith('http') && !seen.has(v)) {
+        seen.add(v);
+        out.push({ url: v, quality: k, size: null });
+      }
+      continue;
+    }
+    const nextQual = /^(org|original|4k|2160p|1440p|2k|1080p|720p|480p|360p|hd|sd)$/i.test(k) ? k : qual;
+    collectLinksDeep(v, nextQual, out, seen);
+  }
   return out;
 }
 
@@ -89,7 +74,9 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
     const boxType = mediaType === 'tv' ? 2 : 1;
     const sharePageUrl = `https://www.febbox.com/mbp/to_share_page?box_type=${boxType}&mid=${encodeURIComponent(showboxId)}&json=1`;
     const authHeaders = {
-      ...GET_HEADERS,
+      'User-Agent': WORKING_HEADERS['User-Agent'],
+      'Accept': 'application/json, text/javascript, */*; q=0.01',
+      'Accept-Language': 'en-US,en;q=0.9',
       'X-Requested-With': 'XMLHttpRequest',
       Cookie: `ui=${token}`,
     };
@@ -145,7 +132,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
       Connection: 'keep-alive',
       Range: 'bytes=0-',
       Referer: 'https://www.febbox.com/',
-      'User-Agent': GET_HEADERS['User-Agent'],
+      'User-Agent': WORKING_HEADERS['User-Agent'],
     };
 
     for (const file of fids) {
@@ -204,8 +191,7 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
     debugOut.proxyStatus = status;
     debugOut.proxySuccess = Boolean(data?.success);
     debugOut.showboxId = data?.id || data?.mid || null;
-    debugOut.versionsType = Array.isArray(data?.versions) ? 'array' : typeof data?.versions;
-    debugOut.versionsSample = data?.versions ? JSON.stringify(data.versions).slice(0, 350) : null;
+    debugOut.versionsSample = data?.versions ? JSON.stringify(data.versions).slice(0, 450) : null;
   }
 
   if (data) {
@@ -223,7 +209,7 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
 
     for (const version of versionsList) {
       const verSize = cleanSizeLabel(version?.size);
-      const linkList = normalizeVersionLinks(version);
+      const linkList = collectLinksDeep(version);
       const knownOrgSize =
         verSize ||
         linkList.map((l) => cleanSizeLabel(l.size)).find((s) => s !== null) ||
