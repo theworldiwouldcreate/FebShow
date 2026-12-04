@@ -102,7 +102,7 @@ export async function searchShowboxCatalog(title) {
   }
 }
 
-async function getShowboxIdAndType(path) {
+async function getShowboxIdAndType(path, debugOut = null) {
   const cacheKey = `sbid:${path}`;
   const cached = catalogCache.get(cacheKey);
   if (cached !== undefined) return cached;
@@ -114,20 +114,21 @@ async function getShowboxIdAndType(path) {
         'Accept-Language': 'en-US,en;q=0.9',
       },
     });
+    if (debugOut) debugOut.detailStatus = resp.status;
     if (!resp.ok) return null;
     const html = await resp.text();
-    const m = html.match(
-      /url:\s*'\/index\/share_link'[\s\S]{0,140}?data:\s*\{\s*'id':\s*(\d+)\s*,\s*'type':\s*(\d)\s*\}/
-    );
+    const m =
+      html.match(/share_link[\s\S]{0,180}?['"]id['"]\s*:\s*(\d+)\s*,\s*['"]type['"]\s*:\s*(\d)/) ||
+      html.match(/data-id=["'](\d+)["'][\s\S]{0,80}?data-type=["'](\d)["']/);
     const result = m ? { showboxId: m[1], boxType: Number(m[2]) } : null;
-    catalogCache.set(cacheKey, result, CONTENT_ID_TTL_MS);
+    if (result) catalogCache.set(cacheKey, result, CONTENT_ID_TTL_MS);
     return result;
   } catch {
     return null;
   }
 }
 
-async function getFebBoxShareKey(showboxId, boxType, skipCache = false) {
+async function getFebBoxShareKey(showboxId, boxType, skipCache = false, debugOut = null) {
   const cacheKey = `sblink:${showboxId}:${boxType}`;
   if (!skipCache) {
     const cached = catalogCache.get(cacheKey);
@@ -139,30 +140,19 @@ async function getFebBoxShareKey(showboxId, boxType, skipCache = false) {
     const resp = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT, 'X-Requested-With': 'XMLHttpRequest' },
     });
+    if (debugOut) debugOut.shareLinkStatus = resp.status;
     if (!resp.ok) return null;
     const data = await resp.json();
     if (!data || data.code !== 1 || !data.data?.link) return null;
     const key = String(data.data.link).split('/').filter(Boolean).pop() || null;
-    catalogCache.set(cacheKey, key, SHARE_LINK_TTL_MS);
+    if (key) catalogCache.set(cacheKey, key, SHARE_LINK_TTL_MS);
     return key;
   } catch {
     return null;
   }
 }
 
-async function isShareAlive(shareKey) {
-  if (!shareKey) return false;
-  try {
-    const resp = await fetch(`${FEBBOX_ORIGIN}/share/${encodeURIComponent(shareKey)}`, {
-      headers: { 'User-Agent': USER_AGENT },
-    });
-    return resp.status === 200;
-  } catch {
-    return false;
-  }
-}
-
-export async function resolveShareKeyForTitle(tmdbInfo) {
+export async function resolveShareKeyForTitle(tmdbInfo, debugOut = null) {
   if (!tmdbInfo || !tmdbInfo.title) return null;
   const queries = [tmdbInfo.title, ...(tmdbInfo.altTitles || []).filter((t) => t && t !== tmdbInfo.title)];
 
@@ -175,20 +165,20 @@ export async function resolveShareKeyForTitle(tmdbInfo) {
       .filter((x) => x.score >= 0.72)
       .sort((a, b) => b.score - a.score);
 
+    if (debugOut && ranked.length > 0 && !debugOut.topCandidate) {
+      debugOut.topCandidate = ranked[0].candidate;
+    }
+
     for (const { candidate } of ranked) {
-      const idInfo = await getShowboxIdAndType(candidate.path);
+      const idInfo = await getShowboxIdAndType(candidate.path, debugOut);
       if (!idInfo) continue;
+      if (debugOut) debugOut.idInfo = idInfo;
 
-      let shareKey = await getFebBoxShareKey(idInfo.showboxId, idInfo.boxType, false);
-      if (!shareKey) continue;
-
-      let alive = await isShareAlive(shareKey);
-      if (!alive) {
-        catalogCache.del(`sblink:${idInfo.showboxId}:${idInfo.boxType}`);
-        shareKey = await getFebBoxShareKey(idInfo.showboxId, idInfo.boxType, true);
-        if (shareKey) alive = await isShareAlive(shareKey);
+      const shareKey = await getFebBoxShareKey(idInfo.showboxId, idInfo.boxType, false, debugOut);
+      if (shareKey) {
+        if (debugOut) debugOut.shareKey = shareKey;
+        return shareKey;
       }
-      if (shareKey && alive) return shareKey;
     }
   }
   return null;
@@ -232,17 +222,19 @@ function decodeHtmlEntities(str) {
 export function parseQualityListHtml(html) {
   if (!html || typeof html !== 'string') return [];
   const out = [];
-  const divRe = /<div\b([^>]*\bclass=["'][^"']*\bfile_quality\b[^"']*["'][^>]*)>/gi;
+  const urlAttrRe = /data-url\s*=\s*["']([^"']+)["']/gi;
   let m;
-  while ((m = divRe.exec(html)) !== null) {
-    const attrs = m[1];
-    const urlMatch = attrs.match(/data-url=["']([^"']+)["']/i);
-    if (!urlMatch) continue;
-    const url = decodeHtmlEntities(urlMatch[1]);
-    const qualMatch = attrs.match(/data-quality=["']([^"']+)["']/i);
-    const slice = html.slice(m.index, m.index + 600);
-    const nameMatch = slice.match(/class=["'][^"']*\bname\b[^"']*["'][^>]*>([^<]+)</i);
-    const sizeMatch = slice.match(/class=["'][^"']*\bsize\b[^"']*["'][^>]*>([^<]+)</i);
+  while ((m = urlAttrRe.exec(html)) !== null) {
+    const url = decodeHtmlEntities(m[1]);
+    if (!url || !url.startsWith('http')) continue;
+
+    const start = Math.max(0, m.index - 180);
+    const end = Math.min(html.length, m.index + 650);
+    const block = html.slice(start, end);
+
+    const qualMatch = block.match(/data-quality\s*=\s*["']([^"']+)["']/i);
+    const nameMatch = block.match(/class\s*=\s*["'][^"']*\bname\b[^"']*["'][^>]*>([^<]+)</i);
+    const sizeMatch = block.match(/class\s*=\s*["'][^"']*\bsize\b[^"']*["'][^>]*>([^<]+)</i);
 
     const rawQual = qualMatch ? qualMatch[1].trim() : nameMatch ? nameMatch[1].trim() : 'ORG';
     out.push({
@@ -256,7 +248,7 @@ export function parseQualityListHtml(html) {
   return out;
 }
 
-async function listShareFiles({ token, shareKey, parentId = 0 }) {
+async function listShareFiles({ token, shareKey, parentId = 0, debugOut = null }) {
   const url = `${FEBBOX_ORIGIN}/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&pwd=&parent_id=${encodeURIComponent(parentId)}&is_html=0`;
   const resp = await fetch(url, {
     headers: {
@@ -267,8 +259,10 @@ async function listShareFiles({ token, shareKey, parentId = 0 }) {
       Cookie: `ui=${token}`,
     },
   });
+  if (debugOut) debugOut.fileListStatus = resp.status;
   if (!resp.ok) return [];
   const data = await resp.json();
+  if (debugOut) debugOut.fileListCode = data?.code;
   const list = data?.data?.file_list;
   if (!Array.isArray(list)) return [];
   return list.map((f) => ({
@@ -279,9 +273,9 @@ async function listShareFiles({ token, shareKey, parentId = 0 }) {
   }));
 }
 
-async function listAllFiles({ token, shareKey }, parentId = 0, depth = 0) {
+async function listAllFiles({ token, shareKey, debugOut = null }, parentId = 0, depth = 0) {
   if (depth > 4) return [];
-  const entries = await listShareFiles({ token, shareKey, parentId });
+  const entries = await listShareFiles({ token, shareKey, parentId, debugOut: depth === 0 ? debugOut : null });
   let all = [];
   for (const entry of entries) {
     if (entry.isDir) {
@@ -293,7 +287,7 @@ async function listAllFiles({ token, shareKey }, parentId = 0, depth = 0) {
   return all;
 }
 
-async function getVideoQualityLinks({ token, shareKey, fid }) {
+async function getVideoQualityLinks({ token, shareKey, fid, debugOut = null }) {
   const url = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}&share_key=${encodeURIComponent(shareKey)}`;
   const resp = await fetch(url, {
     headers: {
@@ -304,9 +298,15 @@ async function getVideoQualityLinks({ token, shareKey, fid }) {
       Cookie: `ui=${token}`,
     },
   });
+  if (debugOut) debugOut.qualityStatus = resp.status;
   if (!resp.ok) return '';
   const data = await resp.json();
-  return typeof data?.html === 'string' ? data.html : '';
+  const html = typeof data?.html === 'string' ? data.html : '';
+  if (debugOut) {
+    debugOut.qualityHtmlLen = html.length;
+    debugOut.qualitySnippet = html.slice(0, 220);
+  }
+  return html;
 }
 
 function isLikelyVideo(name) {
@@ -328,8 +328,8 @@ function matchesEpisode(filename, season, episode) {
   ].some((re) => re.test(filename));
 }
 
-async function resolveFileStreams({ token, shareKey, fid, fileName, playbackMode }) {
-  const html = await getVideoQualityLinks({ token, shareKey, fid });
+async function resolveFileStreams({ token, shareKey, fid, fileName, playbackMode, debugOut = null }) {
+  const html = await getVideoQualityLinks({ token, shareKey, fid, debugOut });
   const links = parseQualityListHtml(html);
   const streams = [];
 
@@ -356,22 +356,23 @@ async function resolveFileStreams({ token, shareKey, fid, fileName, playbackMode
   return streams;
 }
 
-export async function resolveFebboxEngine({ token, tmdbInfo, stremioType, season, episode, playbackMode = PLAYBACK_MODE.BOTH }) {
-  const shareKey = await resolveShareKeyForTitle(tmdbInfo);
+export async function resolveFebboxEngine({ token, tmdbInfo, stremioType, season, episode, playbackMode = PLAYBACK_MODE.BOTH, debugOut = null }) {
+  const shareKey = await resolveShareKeyForTitle(tmdbInfo, debugOut);
   if (!shareKey) return [];
 
   if (stremioType === 'movie') {
-    const files = await listAllFiles({ token, shareKey });
+    const files = await listAllFiles({ token, shareKey, debugOut });
+    if (debugOut) debugOut.filesFound = files.length;
     const videos = files.filter((f) => isLikelyVideo(f.name));
     const allStreams = [];
     for (const f of videos) {
-      const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, playbackMode });
+      const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, playbackMode, debugOut });
       allStreams.push(...s);
     }
     return allStreams;
   }
 
-  const top = await listShareFiles({ token, shareKey, parentId: 0 });
+  const top = await listShareFiles({ token, shareKey, parentId: 0, debugOut });
   const seasonRe = /season[^0-9]{0,3}0*(\d+)\b/i;
   const seasonFolder = top.find((e) => {
     if (!e.isDir) return false;
@@ -386,7 +387,7 @@ export async function resolveFebboxEngine({ token, tmdbInfo, stremioType, season
   const matches = files.filter((f) => isLikelyVideo(f.name) && matchesEpisode(f.name, season, episode));
   const allStreams = [];
   for (const f of matches) {
-    const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, playbackMode });
+    const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, playbackMode, debugOut });
     allStreams.push(...s);
   }
   return allStreams;
