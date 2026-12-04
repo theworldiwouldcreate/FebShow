@@ -9,6 +9,30 @@ const WORKING_HEADERS = {
   'Content-Type': 'application/json',
 };
 
+async function fetchProxyWithRetry(url) {
+  let lastStatus = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const resp = await fetch(url, { headers: WORKING_HEADERS });
+      lastStatus = resp.status;
+      if (resp.ok) {
+        const data = await resp.json();
+        return { data, status: resp.status };
+      }
+      if ((resp.status === 429 || resp.status >= 500) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        continue;
+      }
+      return { data: null, status: resp.status };
+    } catch {
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      }
+    }
+  }
+  return { data: null, status: lastStatus || 'network_error' };
+}
+
 function collectLinksDeep(node, inheritedQuality = null, out = [], seen = new Set()) {
   if (!node || typeof node !== 'object') return out;
 
