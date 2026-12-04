@@ -97,6 +97,84 @@ function deduplicateAndEnrichStreams(streams) {
   return unique;
 }
 
+/**
+ * Resolve streams using the user's selected engine mode:
+ * - 'showbox': Nuvio ShowBox engine only
+ * - 'febbox':  FebBox direct catalog engine only
+ * - 'dual':    Nuvio ShowBox first; if it fails or returns 0 streams, falls back to FebBox
+ */
+async function resolveByEngineMode({
+  engineMode,
+  token,
+  meta,
+  stremioType,
+  season,
+  episode,
+  playbackMode,
+  ossGroup,
+  tmdbApiKey,
+  febboxDebug = null,
+  showboxDebug = null,
+}) {
+  let showboxStreams = [];
+  let febboxStreams = [];
+
+  if (engineMode === 'showbox') {
+    showboxStreams = await resolveNuvioShowboxEngine({
+      token,
+      tmdbInfo: meta,
+      stremioType,
+      season,
+      episode,
+      ossGroup,
+      debugOut: showboxDebug,
+    }).catch(() => []);
+    return { streams: showboxStreams, showboxStreams, febboxStreams };
+  }
+
+  if (engineMode === 'febbox') {
+    const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, tmdbApiKey);
+    febboxStreams = await resolveFebboxEngine({
+      token,
+      tmdbInfo: { ...meta, altTitles },
+      stremioType,
+      season,
+      episode,
+      playbackMode,
+      debugOut: febboxDebug,
+    }).catch(() => []);
+    return { streams: febboxStreams, showboxStreams, febboxStreams };
+  }
+
+  // Default ('dual'): Try Nuvio ShowBox first; if it fails or returns empty, let FebBox handle it
+  showboxStreams = await resolveNuvioShowboxEngine({
+    token,
+    tmdbInfo: meta,
+    stremioType,
+    season,
+    episode,
+    ossGroup,
+    debugOut: showboxDebug,
+  }).catch(() => []);
+
+  if (showboxStreams.length > 0) {
+    return { streams: showboxStreams, showboxStreams, febboxStreams };
+  }
+
+  const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, tmdbApiKey);
+  febboxStreams = await resolveFebboxEngine({
+    token,
+    tmdbInfo: { ...meta, altTitles },
+    stremioType,
+    season,
+    episode,
+    playbackMode,
+    debugOut: febboxDebug,
+  }).catch(() => []);
+
+  return { streams: febboxStreams, showboxStreams, febboxStreams };
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -198,30 +276,24 @@ export default {
         const searchHits = meta ? await searchShowboxCatalog(meta.title) : [];
         const febboxDebug = {};
         const showboxDebug = {};
+        const engineMode = cfg.em || 'dual';
 
-        const [fbRes, sbRes, subsRes] = await Promise.allSettled([
+        const [engineRes, subsRes] = await Promise.allSettled([
           meta
-            ? resolveFebboxEngine({
+            ? resolveByEngineMode({
+                engineMode,
                 token: cfg.t,
-                tmdbInfo: meta,
+                meta,
                 stremioType: testType,
                 season: parsedId.season,
                 episode: parsedId.episode,
                 playbackMode: cfg.pm || 'both',
-                debugOut: febboxDebug,
-              })
-            : Promise.resolve([]),
-          meta
-            ? resolveNuvioShowboxEngine({
-                token: cfg.t,
-                tmdbInfo: meta,
-                stremioType: testType,
-                season: parsedId.season,
-                episode: parsedId.episode,
                 ossGroup: cfg.oss || '',
-                debugOut: showboxDebug,
+                tmdbApiKey: env.TMDB_API_KEY,
+                febboxDebug,
+                showboxDebug,
               })
-            : Promise.resolve([]),
+            : Promise.resolve({ streams: [], showboxStreams: [], febboxStreams: [] }),
           meta
             ? fetchSubtitlesForMedia({
                 stremioType: testType,
@@ -233,24 +305,25 @@ export default {
             : Promise.resolve([]),
         ]);
 
-        const merged = sortStreamsByStarTier(
-          deduplicateAndEnrichStreams([
-            ...(fbRes.status === 'fulfilled' ? fbRes.value : []),
-            ...(sbRes.status === 'fulfilled' ? sbRes.value : []),
-          ])
-        );
+        const resolved =
+          engineRes.status === 'fulfilled'
+            ? engineRes.value
+            : { streams: [], showboxStreams: [], febboxStreams: [] };
+
+        const merged = sortStreamsByStarTier(deduplicateAndEnrichStreams(resolved.streams));
 
         return jsonResponse({
           ok: true,
-          engineMode: cfg.em || 'dual',
+          engineMode,
           formatter: cfg.f || DEFAULT_FORMATTER,
           quota,
           meta,
           showboxCatalogHits: searchHits.length,
-          febboxCount: fbRes.status === 'fulfilled' ? fbRes.value.length : 0,
-          showboxCount: sbRes.status === 'fulfilled' ? sbRes.value.length : 0,
+          showboxCount: resolved.showboxStreams.length,
+          febboxCount: resolved.febboxStreams.length,
           subtitlesCount: subsRes.status === 'fulfilled' ? subsRes.value.length : 0,
           mergedQualities: merged.map((s) => `${s.isOrg ? 'ORG' : s.quality} (${s.size || 'N/A'}) [${s.engine}]`),
+          febboxRawHtml: febboxDebug.rawQualityHtml || null,
           febboxDebug,
           showboxDebug,
         });
@@ -324,7 +397,7 @@ export default {
         const engineMode = cfg.em || 'dual';
         const includeSubs = cfg.sub !== false;
 
-        const cacheKey = `v3:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
+        const cacheKey = `v4:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
         let rawStreams = playbackCache.get(cacheKey);
 
         const subtitlePromise = includeSubs
@@ -338,38 +411,19 @@ export default {
           : Promise.resolve([]);
 
         if (!rawStreams) {
-          const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, env.TMDB_API_KEY);
-          const tmdbInfo = { ...meta, altTitles };
+          const resolved = await resolveByEngineMode({
+            engineMode,
+            token: cfg.t,
+            meta,
+            stremioType: type,
+            season: parsedId.season,
+            episode: parsedId.episode,
+            playbackMode,
+            ossGroup: cfg.oss || '',
+            tmdbApiKey: env.TMDB_API_KEY,
+          });
 
-          const tasks = [];
-          if (engineMode === 'dual' || engineMode === 'febbox') {
-            tasks.push(
-              resolveFebboxEngine({
-                token: cfg.t,
-                tmdbInfo,
-                stremioType: type,
-                season: parsedId.season,
-                episode: parsedId.episode,
-                playbackMode,
-              })
-            );
-          }
-          if (engineMode === 'dual' || engineMode === 'showbox') {
-            tasks.push(
-              resolveNuvioShowboxEngine({
-                token: cfg.t,
-                tmdbInfo,
-                stremioType: type,
-                season: parsedId.season,
-                episode: parsedId.episode,
-                ossGroup: cfg.oss || '',
-              })
-            );
-          }
-
-          const settled = await Promise.allSettled(tasks);
-          const combined = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-          rawStreams = sortStreamsByStarTier(deduplicateAndEnrichStreams(combined));
+          rawStreams = sortStreamsByStarTier(deduplicateAndEnrichStreams(resolved.streams));
 
           if (rawStreams.length > 0) {
             playbackCache.set(cacheKey, rawStreams, 5 * 60 * 1000);
