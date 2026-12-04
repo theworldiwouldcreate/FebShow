@@ -19,14 +19,14 @@ export const FORMATTER_IDS = new Set([
 export const DEFAULT_FORMATTER = 'star-tiers';
 
 /**
- * Star Rating & Distinct Visual Tier Rules:
- * - ORG (Original untouched file) => 5 stars (👑 ★★★★★)
- * - 4K / 2160p                    => 4 stars (💎 ★★★★☆)
- * - 1440p / 2K                    => 3.5 stars (💠 ★★★✭☆)
- * - 1080p                         => 3 stars (🔷 ★★★☆☆)
- * - 720p                          => 2 stars (🟢 ★★☆☆☆)
- * - 480p                          => 1.5 stars (🟡 ★✭☆☆☆)
- * - 360p                          => 1 star (🔸 ★☆☆☆☆)
+ * Star Rating Rules:
+ * - ORG (Original untouched file) => 5 stars (👑 ★★★★★ ORG)
+ * - 4K / 2160p                    => 4 stars (💎 ★★★★☆ 4K)
+ * - 1440p / 2K                    => 3.5 stars (💠 ★★★✭☆ 1440p)
+ * - 1080p                         => 3 stars (🔷 ★★★☆☆ 1080p)
+ * - 720p                          => 2 stars (🟢 ★★☆☆☆ 720p)
+ * - 480p                          => 1.5 stars (🟡 ★✭☆☆☆ 480p)
+ * - 360p                          => 1 star (🔸 ★☆☆☆☆ 360p)
  */
 export function getStarRating(stream) {
   const isOrg = Boolean(stream.isOrg) || String(stream.quality || '').toUpperCase() === 'ORG';
@@ -44,7 +44,7 @@ export function getStarRating(stream) {
       tierIcon: '👑',
       starIcons: '★★★★★',
       shortStar: '5★',
-      badge: effectiveRes !== 'Original' ? `ORG (${effectiveRes})` : 'ORG',
+      badge: 'ORG',
       effectiveRes,
     };
   }
@@ -160,7 +160,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
   const videoSpecs = [m.rip, m.codec, ...m.hdr].filter(Boolean).join(' • ');
 
   switch (formatter) {
-    // 1. DEFAULT: Star Rating Tiers (Distinct Tier Icons + Uniform 3-Line Layout)
     case 'star-tiers': {
       return {
         name: `${m.star.tierIcon} ${m.star.shortStar} ${m.star.badge} • ${m.brand}\n${m.star.starIcons}`,
@@ -172,7 +171,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 2. Star Cinema Pro (Full Technical Specs + Release Filename)
     case 'star-cinema': {
       return {
         name: `${m.star.tierIcon} ${m.star.starIcons} ${m.star.badge}\n${m.brand}`,
@@ -184,7 +182,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 3. Star Compact Badge
     case 'star-compact': {
       return {
         name: `${m.star.tierIcon} ${m.star.shortStar} ${m.star.badge}`,
@@ -196,7 +193,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 4. AIOStreams / Debrid Pro
     case 'aiostreams': {
       return {
         name: `${m.star.tierIcon} ${modeTag} | ${m.star.badge}\n${m.brand} (${m.star.shortStar})`,
@@ -209,30 +205,26 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 5. FebBox Repo: Minimal
     case 'minimal':
-      return { name: `${m.star.tierIcon} ${m.effectiveRes}`, title: '' };
+      return { name: `${m.star.tierIcon} ${m.quality}`, title: '' };
 
-    // 6. FebBox Repo: Balanced
     case 'balanced':
-      return { name: cleanTitle || m.brand, title: `${m.star.tierIcon} ${m.effectiveRes} • 💾 ${m.sizeLabel}` };
+      return { name: cleanTitle || m.brand, title: `${m.star.tierIcon} ${m.quality} • 💾 ${m.sizeLabel}` };
 
-    // 7. FebBox Repo: Standard
     case 'standard': {
       return {
         name: `${m.star.tierIcon} ${cleanTitle || m.brand}`,
         title: [
-          `${m.effectiveRes}${m.isHls ? ' · HLS' : ''} • 💾 ${m.sizeLabel}`,
+          `${m.quality}${m.isHls ? ' · HLS' : ''} • 💾 ${m.sizeLabel}`,
           `${videoSpecs} • 🔊 ${m.audioLabel}`,
           subSummary,
         ].join('\n'),
       };
     }
 
-    // 8. FebBox Repo: Detailed
     case 'detailed': {
       return {
-        name: `${m.star.tierIcon} ${m.brand} ${m.effectiveRes}${m.isHls ? ' · HLS' : ''}`.trim(),
+        name: `${m.star.tierIcon} ${m.brand} ${m.quality}${m.isHls ? ' · HLS' : ''}`.trim(),
         title: [
           cleanDisplayFilename(m.filename),
           `💾 ${m.sizeLabel} · ${videoSpecs} · ${m.audioLabel}`,
@@ -241,7 +233,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 9. Nuvio ShowBox Repo: PawPlay OTT Style
     case 'pawplay': {
       return {
         name: `${m.star.tierIcon} ${m.brand} • ${m.quality}`,
@@ -254,11 +245,10 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 10. Nuvio ShowBox Repo: Core Nexus Uniform
     case 'nexus': {
       const upperLabel = addonLabel ? addonLabel.toUpperCase() : 'FEBSHOW';
       return {
-        name: `${m.star.tierIcon} ${m.effectiveRes.toUpperCase()} ⚡ ${upperLabel}`,
+        name: `${m.star.tierIcon} ${m.quality.toUpperCase()} ⚡ ${upperLabel}`,
         title: [
           `🚀 INSTANT ✅ FEBBOX 🏷️ ${m.group}`,
           `🎬 🍿 ${videoSpecs} • 💿 ${m.ext}`,
@@ -269,7 +259,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 11. Nuvio ShowBox Repo: RB3 Clean V4
     case 'rb3': {
       return {
         name: `${m.star.tierIcon} FS ⚡ ${m.quality} ${m.rip}`,
@@ -283,7 +272,6 @@ export function formatStreamCard(stream, { formatter = DEFAULT_FORMATTER, cleanT
       };
     }
 
-    // 12. Nuvio ShowBox Repo: Cinema Card
     case 'cinema':
     default: {
       return {
