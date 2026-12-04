@@ -43,33 +43,45 @@ async function fetchProxyWithRetry(url) {
   return { data: null, status: lastStatus || 'network_error' };
 }
 
-async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeNum, token) {
+async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeNum, token, debugOut = null) {
   const streams = [];
   try {
     const boxType = mediaType === 'tv' ? 2 : 1;
     const sharePageUrl = `https://www.febbox.com/mbp/to_share_page?box_type=${boxType}&mid=${encodeURIComponent(showboxId)}&json=1`;
-    const shareRes = await fetch(sharePageUrl, { headers: GET_HEADERS }).then((r) => r.json());
+    const authHeaders = {
+      ...GET_HEADERS,
+      'X-Requested-With': 'XMLHttpRequest',
+      Cookie: `ui=${token}`,
+    };
+
+    const shareRes = await fetch(sharePageUrl, { headers: authHeaders }).then((r) => r.json());
+    if (debugOut) debugOut.mbpShareCode = shareRes?.code;
     if (!shareRes || shareRes.code !== 1 || !shareRes.data) return [];
 
     const shareLink = shareRes.data.share_link || shareRes.data.shareLink;
     if (!shareLink) return [];
     const shareKey = shareLink.split('/').filter(Boolean).pop();
+    if (debugOut) debugOut.mbpShareKey = shareKey;
 
-    const listUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}`;
-    const listRes = await fetch(listUrl, { headers: GET_HEADERS }).then((r) => r.json());
+    const listUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&pwd=&parent_id=0&is_html=0`;
+    const listRes = await fetch(listUrl, {
+      headers: { ...authHeaders, Referer: `https://www.febbox.com/share/${shareKey}` },
+    }).then((r) => r.json());
     if (!listRes || listRes.code !== 1 || !Array.isArray(listRes.data?.file_list)) return [];
 
     let fids = [];
     if (mediaType === 'movie') {
-      fids = listRes.data.file_list;
+      fids = listRes.data.file_list.filter((f) => !f.is_dir);
     } else {
       const seasonName = `season ${seasonNum}`;
       const seasonFolder = listRes.data.file_list.find(
         (f) => f.file_name && f.file_name.toLowerCase() === seasonName
       );
       if (!seasonFolder) return [];
-      const seasonListUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&parent_id=${seasonFolder.fid}&page=1`;
-      const seasonRes = await fetch(seasonListUrl, { headers: GET_HEADERS }).then((r) => r.json());
+      const seasonListUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&parent_id=${seasonFolder.fid}&page=1&is_html=0`;
+      const seasonRes = await fetch(seasonListUrl, {
+        headers: { ...authHeaders, Referer: `https://www.febbox.com/share/${shareKey}` },
+      }).then((r) => r.json());
       if (!seasonRes || seasonRes.code !== 1 || !Array.isArray(seasonRes.data?.file_list)) return [];
 
       const sPad = String(seasonNum).padStart(2, '0');
@@ -94,7 +106,7 @@ async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeN
     for (const file of fids) {
       const qualityUrl = `https://www.febbox.com/console/video_quality_list?fid=${encodeURIComponent(file.fid)}&share_key=${encodeURIComponent(shareKey)}`;
       const qualityRes = await fetch(qualityUrl, {
-        headers: { Cookie: `ui=${token}`, 'User-Agent': GET_HEADERS['User-Agent'] },
+        headers: { ...authHeaders, Referer: `https://www.febbox.com/share/${shareKey}` },
       })
         .then((r) => r.json())
         .catch(() => null);
@@ -146,7 +158,8 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
   if (debugOut) {
     debugOut.proxyStatus = status;
     debugOut.proxySuccess = Boolean(data?.success);
-    debugOut.proxyKeys = data ? Object.keys(data) : [];
+    debugOut.showboxId = data?.id || data?.mid || null;
+    debugOut.versionsCount = Array.isArray(data?.versions) ? data.versions.length : 0;
   }
 
   if (data) {
@@ -160,8 +173,13 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
 
       for (const version of data.versions) {
         const verSize = version.size || null;
-        if (!Array.isArray(version.links)) continue;
-        for (const link of version.links) {
+        const linkList = Array.isArray(version.links)
+          ? version.links
+          : version.url
+          ? [{ url: version.url, quality: version.quality, size: version.size }]
+          : [];
+
+        for (const link of linkList) {
           if (!link.url) continue;
           const isHls = /\.m3u8(\?|$)/i.test(link.url);
           const rawQualUpper = String(link.quality || '').toUpperCase();
@@ -185,7 +203,7 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
   }
 
   if (showboxId) {
-    const directStreams = await extractDirectShareByMid(showboxId, mediaType, season, episode, token);
+    const directStreams = await extractDirectShareByMid(showboxId, mediaType, season, episode, token, debugOut);
     streams.push(...directStreams);
   }
 
