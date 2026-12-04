@@ -62,6 +62,8 @@ checkKeyBtn.addEventListener('click', async () => {
 
 const SAMPLE_TIERS = [
   {
+    tierIcon: '👑',
+    shortStar: '5★',
     stars: '★★★★★',
     badge: 'ORG (4K)',
     res: '4K',
@@ -69,13 +71,15 @@ const SAMPLE_TIERS = [
     rip: 'REMUX',
     codec: 'HEVC',
     hdr: ['DV', 'HDR10'],
-    audio: ['Atmos', '7.1'],
+    audio: 'Atmos 7.1',
     ext: 'MKV',
     group: 'FLUX',
     isHls: false,
     file: 'Silo.S02E05.2160p.WEB-DL.DV.HDR10.Atmos.HEVC-FLUX.mkv',
   },
   {
+    tierIcon: '💎',
+    shortStar: '4★',
     stars: '★★★★☆',
     badge: '4K',
     res: '4K',
@@ -83,13 +87,15 @@ const SAMPLE_TIERS = [
     rip: 'WEB-DL',
     codec: 'HEVC',
     hdr: ['HDR10'],
-    audio: ['DDP', '5.1'],
+    audio: 'DDP 5.1',
     ext: 'M3U8',
     group: 'FLUX',
     isHls: true,
     file: 'Silo.S02E05.2160p.WEB-DL.HDR10.HEVC-FLUX.mkv',
   },
   {
+    tierIcon: '🔷',
+    shortStar: '3★',
     stars: '★★★☆☆',
     badge: '1080p',
     res: '1080p',
@@ -97,13 +103,15 @@ const SAMPLE_TIERS = [
     rip: 'WEB-DL',
     codec: 'H.264',
     hdr: [],
-    audio: ['DD5.1'],
+    audio: 'DD5.1',
     ext: 'M3U8',
     group: 'FLUX',
     isHls: true,
     file: 'Silo.S02E05.1080p.WEB-DL.DD5.1.H.264-FLUX.mkv',
   },
   {
+    tierIcon: '🟢',
+    shortStar: '2★',
     stars: '★★☆☆☆',
     badge: '720p',
     res: '720p',
@@ -111,13 +119,15 @@ const SAMPLE_TIERS = [
     rip: 'WEB-DL',
     codec: 'H.264',
     hdr: [],
-    audio: ['AAC'],
+    audio: 'AAC 2.0',
     ext: 'M3U8',
     group: 'FLUX',
     isHls: true,
     file: 'Silo.S02E05.720p.WEB-DL.AAC.H.264-FLUX.mkv',
   },
   {
+    tierIcon: '🔸',
+    shortStar: '1★',
     stars: '★☆☆☆☆',
     badge: '360p',
     res: '360p',
@@ -125,7 +135,7 @@ const SAMPLE_TIERS = [
     rip: 'WEB-DL',
     codec: 'H.264',
     hdr: [],
-    audio: ['AAC'],
+    audio: 'AAC 2.0',
     ext: 'M3U8',
     group: 'FLUX',
     isHls: true,
@@ -136,73 +146,106 @@ const SAMPLE_TIERS = [
 function renderPreviewCard(s, style, brand, upperBrand, subLine) {
   const cleanTitle = 'Silo S02E05';
   const modeTag = s.isHls ? '📡 HLS' : '⚡ Direct';
+  const videoSpecs = [s.rip, s.codec, ...s.hdr].filter(Boolean).join(' • ');
 
   if (style === 'star-tiers') {
-    const specs = [`💾 ${s.size}`, s.rip, s.codec, ...s.hdr, s.audio.length ? `🔊 ${s.audio.join(' ')}` : null]
-      .filter(Boolean)
-      .join(' • ');
-    const foot = [modeTag, subLine].filter(Boolean).join(' • ');
     return {
-      name: `${brand}\n${s.stars} ${s.badge}`,
-      title: [cleanTitle, specs, foot].filter(Boolean).join('\n'),
+      name: `${s.tierIcon} ${s.shortStar} ${s.badge} • ${brand}\n${s.stars}`,
+      title: [
+        `🎬 ${cleanTitle}`,
+        `💾 ${s.size}  |  🎞️ ${videoSpecs}  |  🔊 ${s.audio}`,
+        `${modeTag}  •  ${subLine}  •  🏷️ ${s.group}`,
+      ].join('\n'),
     };
   }
   if (style === 'star-cinema') {
-    const v = [s.badge, s.rip, s.codec, ...s.hdr].filter(Boolean).join(' · ');
-    const a = s.audio.join(' · ');
-    const meta = [`📦 ${s.size}`, `💿 ${s.ext}`, `🏷️ ${s.group}`, subLine].filter(Boolean).join('  ');
     return {
-      name: `${s.stars} ${s.badge}\n${brand}`,
-      title: [`🎞️ ${v}`, a ? `🔊 ${a}` : null, meta, `📄 ${s.file}`].filter(Boolean).join('\n'),
+      name: `${s.tierIcon} ${s.stars} ${s.badge}\n${brand}`,
+      title: [
+        `🎞️ ${s.badge} · ${videoSpecs} · 🔊 ${s.audio}`,
+        `📦 ${s.size}  💿 ${s.ext}  🏷️ ${s.group}  ${subLine}`,
+        `📄 ${s.file}`,
+      ].join('\n'),
     };
   }
   if (style === 'star-compact') {
     return {
-      name: `${s.stars} ${s.badge}`,
-      title: [cleanTitle, [s.size, s.codec, ...s.hdr, subLine].filter(Boolean).join(' · ')].join('\n'),
+      name: `${s.tierIcon} ${s.shortStar} ${s.badge}`,
+      title: [cleanTitle, `💾 ${s.size} • ${videoSpecs} • ${s.audio}`, `${modeTag} • ${subLine}`].join('\n'),
     };
   }
   if (style === 'aiostreams') {
     return {
-      name: `${modeTag} | ${brand}\n${s.badge}`,
-      title: [`🎬 ${cleanTitle}`, `📊 ${[s.stars, s.size, s.rip, s.codec, ...s.hdr].filter(Boolean).join(' • ')}`, `🎧 ${[...s.audio, subLine].filter(Boolean).join(' • ')}`, `📁 ${s.file}`].join('\n'),
+      name: `${s.tierIcon} ${modeTag} | ${s.badge}\n${brand} (${s.shortStar})`,
+      title: [
+        `🎬 ${cleanTitle}`,
+        `📊 ${s.stars} • 💾 ${s.size} • ${videoSpecs}`,
+        `🎧 ${s.audio} • ${subLine}`,
+        `📁 ${s.file}`,
+      ].join('\n'),
     };
   }
-  if (style === 'minimal') return { name: s.res, title: '' };
-  if (style === 'balanced') return { name: cleanTitle, title: s.res };
+  if (style === 'minimal') return { name: `${s.tierIcon} ${s.res}`, title: '' };
+  if (style === 'balanced') return { name: cleanTitle, title: `${s.tierIcon} ${s.res} • 💾 ${s.size}` };
   if (style === 'standard') {
     return {
-      name: cleanTitle,
-      title: `${s.res}${s.isHls ? ' · HLS' : ''}\n${[s.size, ...s.hdr, s.codec, ...s.audio, subLine].filter(Boolean).join(' · ')}`,
+      name: `${s.tierIcon} ${cleanTitle}`,
+      title: [`${s.res}${s.isHls ? ' · HLS' : ''} • 💾 ${s.size}`, `${videoSpecs} • 🔊 ${s.audio}`, subLine].join('\n'),
     };
   }
   if (style === 'detailed') {
     return {
-      name: `${brand} ${s.res}`,
-      title: `${s.file.replace(/\.[a-z0-9]+$/i, '').replace(/\./g, ' ')}\n${[s.size, ...s.hdr, s.codec, ...s.audio, subLine].filter(Boolean).join(' · ')}`,
+      name: `${s.tierIcon} ${brand} ${s.res}`,
+      title: [
+        s.file.replace(/\.[a-z0-9]+$/i, '').replace(/\./g, ' '),
+        `💾 ${s.size} · ${videoSpecs} · ${s.audio}`,
+        subLine,
+      ].join('\n'),
     };
   }
   if (style === 'pawplay') {
     return {
-      name: `🎬 ${brand} • ${s.badge}`,
-      title: [`🍿 ${s.file}`, `🎞️ ${[s.badge, s.rip, s.codec, s.ext].filter(Boolean).join(' • ')}`, `🚀 Source: ${brand}`, `💾 ${s.size}`, subLine].filter(Boolean).join('\n'),
+      name: `${s.tierIcon} ${brand} • ${s.badge}`,
+      title: [
+        `🍿 ${s.file}`,
+        `🎞️ ${s.badge} • ${videoSpecs} • ${s.ext}`,
+        `💾 ${s.size} • 🔊 ${s.audio}`,
+        `${subLine} • 🚀 ${brand}`,
+      ].join('\n'),
     };
   }
   if (style === 'nexus') {
     return {
-      name: `🖥️ ${s.res.toUpperCase()} ⚡ ${upperBrand}`,
-      title: [`🚀 INSTANT ✅ FEBBOX 🏷️ ${s.group}`, `🎬 🍿 ${[s.rip, s.codec, ...s.hdr].filter(Boolean).join(' • ')}`, `🎛️ 🎶 ${s.audio.join(' ')}`, `📁 ${s.file}`, `💾 ${s.size} ${subLine ? subLine + ' ' : ''}🔍 ${brand}`].join('\n'),
+      name: `${s.tierIcon} ${s.res.toUpperCase()} ⚡ ${upperBrand}`,
+      title: [
+        `🚀 INSTANT ✅ FEBBOX 🏷️ ${s.group}`,
+        `🎬 🍿 ${videoSpecs} • 💿 ${s.ext}`,
+        `🎛️ 🎶 ${s.audio}`,
+        `📁 ${s.file}`,
+        `💾 ${s.size} • ${subLine} • 🔍 ${brand}`,
+      ].join('\n'),
     };
   }
   if (style === 'rb3') {
     return {
-      name: `FS ⚡ ${s.badge} ${s.rip}`,
-      title: [`📁 ${s.file}`, `🎬 ${[...s.hdr, s.codec, s.ext].filter(Boolean).join(' • ')}`, `🔮 ${s.audio.join(' ')}`, `💾 ${s.size} 🏷️ ${s.group}${subLine ? ' • ' + subLine : ''}`, `🔍 ${brand}`].join('\n'),
+      name: `${s.tierIcon} FS ⚡ ${s.badge} ${s.rip}`,
+      title: [
+        `📁 ${s.file}`,
+        `🎬 ${videoSpecs} • ${s.ext}`,
+        `🔮 ${s.audio}`,
+        `💾 ${s.size} 🏷️ ${s.group} • ${subLine}`,
+        `🔍 ${brand}`,
+      ].join('\n'),
     };
   }
   return {
-    name: `🎬 ${brand}`,
-    title: [`🎞️ ${[s.badge, s.rip, s.codec, ...s.hdr].filter(Boolean).join(' · ')}`, `🔊 ${s.audio.join(' · ')}`, `📦 ${s.size}  💿 ${s.ext}  🏷️ ${s.group}${subLine ? '  ' + subLine : ''}`, `📄 ${s.file}`].join('\n'),
+    name: `${s.tierIcon} ${brand} (${s.badge})`,
+    title: [
+      `🎞️ ${s.badge} · ${videoSpecs}`,
+      `🔊 ${s.audio}`,
+      `📦 ${s.size}  💿 ${s.ext}  🏷️ ${s.group}  ${subLine}`,
+      `📄 ${s.file}`,
+    ].join('\n'),
   };
 }
 
@@ -211,7 +254,7 @@ function updateLivePreview() {
   const rawLabel = labelInput.value.trim();
   const brand = rawLabel ? `FebShow (${rawLabel})` : 'FebShow';
   const upperBrand = rawLabel ? rawLabel.toUpperCase() : 'FEBSHOW';
-  const subLine = subsToggle.checked ? '💬 Subs: English, Telugu, Hindi' : '';
+  const subLine = subsToggle.checked ? '💬 Subs: English, Telugu, Hindi' : '💬 Subs: None';
 
   previewList.innerHTML = '';
   for (const sample of SAMPLE_TIERS) {
