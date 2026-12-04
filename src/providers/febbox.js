@@ -233,10 +233,6 @@ function decodeHtmlEntities(str) {
     .replace(/&gt;/g, '>');
 }
 
-/**
- * Parse every `.file_quality` div strictly within its own tag boundaries
- * (never slicing backward into a previous quality block).
- */
 export function parseQualityListHtml(html) {
   if (!html || typeof html !== 'string') return [];
   const out = [];
@@ -252,12 +248,17 @@ export function parseQualityListHtml(html) {
     const nextStart = i + 1 < matches.length ? matches[i + 1].index : html.length;
     const innerHtml = html.slice(cur.endOfOpenTag, nextStart);
 
-    const urlMatch = cur.attrs.match(/data-url\s*=\s*["']([^"']+)["']/i);
+    const urlMatch =
+      cur.attrs.match(/data-url\s*=\s*["']([^"']+)["']/i) ||
+      innerHtml.match(/data-url\s*=\s*["']([^"']+)["']/i);
     if (!urlMatch) continue;
-    const url = decodeHtmlEntities(urlMatch[1]);
-    if (!url || !url.startsWith('http')) continue;
+    let url = decodeHtmlEntities(urlMatch[1]).trim();
+    if (url.startsWith('//')) url = `https:${url}`;
+    if (!url.startsWith('http')) continue;
 
-    const qualMatch = cur.attrs.match(/data-quality\s*=\s*["']([^"']+)["']/i);
+    const qualMatch =
+      cur.attrs.match(/data-quality\s*=\s*["']([^"']+)["']/i) ||
+      innerHtml.match(/data-quality\s*=\s*["']([^"']+)["']/i);
     const nameMatch = innerHtml.match(/class\s*=\s*["'][^"']*\bname\b[^"']*["'][^>]*>([^<]+)</i);
     const sizeMatch = innerHtml.match(/class\s*=\s*["'][^"']*\bsize\b[^"']*["'][^>]*>([^<]+)</i);
 
@@ -312,25 +313,45 @@ async function listAllFiles({ token, shareKey, debugOut = null }, parentId = 0, 
   return all;
 }
 
+/**
+ * Query /console/video_quality_list?fid=<fid> (matching febbox-addon's client.js)
+ * with Referer set to the share page so all transcoded tiers (4K/1080p/720p/360p)
+ * plus ORG are returned. Falls back to including share_key if empty.
+ */
 async function getVideoQualityLinks({ token, shareKey, fid, debugOut = null }) {
-  const url = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}&share_key=${encodeURIComponent(shareKey)}`;
-  const resp = await fetch(url, {
-    headers: {
-      'User-Agent': USER_AGENT,
-      'X-Requested-With': 'XMLHttpRequest',
-      Accept: 'application/json, text/javascript, */*; q=0.01',
-      Referer: `${FEBBOX_ORIGIN}/share/${shareKey}`,
-      Cookie: `ui=${token}`,
-    },
-  });
+  const reqHeaders = {
+    'User-Agent': USER_AGENT,
+    'X-Requested-With': 'XMLHttpRequest',
+    Accept: 'application/json, text/javascript, */*; q=0.01',
+    Referer: `${FEBBOX_ORIGIN}/share/${shareKey}`,
+    Cookie: `ui=${token}`,
+  };
+
+  const primaryUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}`;
+  const resp = await fetch(primaryUrl, { headers: reqHeaders });
   if (debugOut) debugOut.qualityStatus = resp.status;
-  if (!resp.ok) return '';
-  const data = await resp.json();
-  const html = typeof data?.html === 'string' ? data.html : '';
-  if (debugOut) {
-    debugOut.qualityHtmlLen = html.length;
+  if (resp.ok) {
+    const data = await resp.json();
+    const html = typeof data?.html === 'string' ? data.html : '';
+    if (html) {
+      if (debugOut) {
+        debugOut.qualityHtmlLen = html.length;
+        debugOut.rawQualityHtml = html;
+      }
+      return html;
+    }
   }
-  return html;
+
+  const fallbackUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(fid)}&share_key=${encodeURIComponent(shareKey)}`;
+  const fallbackResp = await fetch(fallbackUrl, { headers: reqHeaders });
+  if (!fallbackResp.ok) return '';
+  const fallbackData = await fallbackResp.json();
+  const fallbackHtml = typeof fallbackData?.html === 'string' ? fallbackData.html : '';
+  if (debugOut) {
+    debugOut.qualityHtmlLen = fallbackHtml.length;
+    debugOut.rawQualityHtml = fallbackHtml;
+  }
+  return fallbackHtml;
 }
 
 function isLikelyVideo(name) {
@@ -341,7 +362,6 @@ function isSampleOrTrailer(name, sizeStr) {
   const lower = String(name || '').toLowerCase();
   if (/\b(sample|trailer|teaser|featurette|promo)\b/.test(lower)) return true;
   const bytes = parseSizeToBytes(sizeStr);
-  // Skip tiny < 60 MB clips when real movie/episode files exist
   if (bytes < 60 * 1024 * 1024) return true;
   return false;
 }
