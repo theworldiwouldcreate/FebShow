@@ -59,13 +59,22 @@ function computeMatchScore(candidateTitle, candidateYear, { title, year }) {
 
 export async function searchShowboxCatalog(title) {
   if (!title) return [];
-  const cacheKey = `sbsearch:${normalizeTitle(title)}`;
+  const cleanKeyword = normalizeTitle(title);
+  if (!cleanKeyword) return [];
+
+  const cacheKey = `sbsearch:${cleanKeyword}`;
   const cached = catalogCache.get(cacheKey);
   if (cached) return cached;
 
   try {
-    const url = `${SHOWBOX_ORIGIN}/search?keyword=${encodeURIComponent(title)}`;
-    const resp = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
+    const url = `${SHOWBOX_ORIGIN}/search?keyword=${encodeURIComponent(cleanKeyword)}`;
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
     if (!resp.ok) return [];
     const html = await resp.text();
 
@@ -84,7 +93,9 @@ export async function searchShowboxCatalog(title) {
         path,
       });
     }
-    catalogCache.set(cacheKey, results, SEARCH_TTL_MS);
+    if (results.length > 0) {
+      catalogCache.set(cacheKey, results, SEARCH_TTL_MS);
+    }
     return results;
   } catch {
     return [];
@@ -97,7 +108,12 @@ async function getShowboxIdAndType(path) {
   if (cached !== undefined) return cached;
 
   try {
-    const resp = await fetch(`${SHOWBOX_ORIGIN}${path}`, { headers: { 'User-Agent': USER_AGENT } });
+    const resp = await fetch(`${SHOWBOX_ORIGIN}${path}`, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
     if (!resp.ok) return null;
     const html = await resp.text();
     const m = html.match(
@@ -319,14 +335,17 @@ async function resolveFileStreams({ token, shareKey, fid, fileName, playbackMode
 
   for (const l of links) {
     const hls = isHlsUrl(l.url);
-    if (playbackMode === PLAYBACK_MODE.DIRECT && hls) continue;
-    if (playbackMode === PLAYBACK_MODE.EXPERIMENTAL_HLS && !hls) continue;
+    const rawUpper = String(l.rawQuality || '').toUpperCase();
+    const isOrg = rawUpper === 'ORG' || rawUpper === 'ORIGINAL' || l.quality === 'ORG';
+
+    if (playbackMode === PLAYBACK_MODE.DIRECT && !isOrg) continue;
+    if (playbackMode === PLAYBACK_MODE.EXPERIMENTAL_HLS && isOrg) continue;
 
     const sizeBytes = parseSizeToBytes(l.size);
     streams.push({
       url: l.url,
       quality: l.quality,
-      isOrg: l.rawQuality === 'ORG' || l.quality === 'ORG' || !hls,
+      isOrg,
       size: l.size || null,
       videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
       filename: fileName || l.name || 'video',
