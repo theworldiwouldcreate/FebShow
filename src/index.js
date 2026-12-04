@@ -42,10 +42,6 @@ function buildCleanTitle(meta, stremioType, season, episode) {
   return meta?.year ? `${title} (${meta.year})` : title;
 }
 
-/**
- * Deduplicate identical URLs and merge missing metadata (such as file size)
- * across Dual Engine results so cards never show inconsistent missing sizes.
- */
 function deduplicateAndEnrichStreams(streams) {
   const byPath = new Map();
   const list = [];
@@ -69,7 +65,6 @@ function deduplicateAndEnrichStreams(streams) {
     list.push(clone);
   }
 
-  // Propagate known size to matching filename + quality entries missing a size
   const sizeByFileQual = new Map();
   for (const s of list) {
     if (s.size) {
@@ -90,7 +85,6 @@ function deduplicateAndEnrichStreams(streams) {
     }
   }
 
-  // Collapse exact duplicate cards (same filename + quality + isOrg + size)
   const seenCard = new Set();
   const unique = [];
   for (const s of list) {
@@ -188,6 +182,7 @@ export default {
       }
     }
 
+    // Diagnostic route: /:configToken/debug?id=tt1819509:1:1&type=series
     const debugMatch = pathname.match(/^\/([^/]+)\/debug$/);
     if (debugMatch) {
       try {
@@ -195,8 +190,8 @@ export default {
         if (!cfg?.t) {
           return jsonResponse({ ok: false, reason: 'Token decryption failed.' });
         }
-        const testId = url.searchParams.get('id') || 'tt1375666';
-        const testType = url.searchParams.get('type') || 'movie';
+        const testId = url.searchParams.get('id') || 'tt1819509:1:1';
+        const testType = url.searchParams.get('type') || (testId.includes(':') ? 'series' : 'movie');
         const parsedId = parseStremioId(testId);
         const meta = await resolveMediaMeta(parsedId, testType, env.TMDB_API_KEY);
         const quota = await checkFebboxQuota(cfg.t);
@@ -204,9 +199,38 @@ export default {
         const febboxDebug = {};
         const showboxDebug = {};
 
-        const [fbRes, sbRes] = await Promise.allSettled([
-          meta ? resolveFebboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, playbackMode: cfg.pm || 'both', debugOut: febboxDebug }) : Promise.resolve([]),
-          meta ? resolveNuvioShowboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, ossGroup: cfg.oss || '', debugOut: showboxDebug }) : Promise.resolve([]),
+        const [fbRes, sbRes, subsRes] = await Promise.allSettled([
+          meta
+            ? resolveFebboxEngine({
+                token: cfg.t,
+                tmdbInfo: meta,
+                stremioType: testType,
+                season: parsedId.season,
+                episode: parsedId.episode,
+                playbackMode: cfg.pm || 'both',
+                debugOut: febboxDebug,
+              })
+            : Promise.resolve([]),
+          meta
+            ? resolveNuvioShowboxEngine({
+                token: cfg.t,
+                tmdbInfo: meta,
+                stremioType: testType,
+                season: parsedId.season,
+                episode: parsedId.episode,
+                ossGroup: cfg.oss || '',
+                debugOut: showboxDebug,
+              })
+            : Promise.resolve([]),
+          meta
+            ? fetchSubtitlesForMedia({
+                stremioType: testType,
+                imdbId: meta.imdbId || parsedId.imdbId,
+                season: parsedId.season,
+                episode: parsedId.episode,
+                preferredLangs: cfg.langs || [],
+              })
+            : Promise.resolve([]),
         ]);
 
         const merged = sortStreamsByStarTier(
@@ -225,7 +249,8 @@ export default {
           showboxCatalogHits: searchHits.length,
           febboxCount: fbRes.status === 'fulfilled' ? fbRes.value.length : 0,
           showboxCount: sbRes.status === 'fulfilled' ? sbRes.value.length : 0,
-          mergedQualities: merged.map((s) => `${s.isOrg ? 'ORG-' : ''}${s.quality} (${s.size || 'N/A'})`),
+          subtitlesCount: subsRes.status === 'fulfilled' ? subsRes.value.length : 0,
+          mergedQualities: merged.map((s) => `${s.isOrg ? 'ORG' : s.quality} (${s.size || 'N/A'}) [${s.engine}]`),
           febboxDebug,
           showboxDebug,
         });
@@ -246,7 +271,8 @@ export default {
       );
     }
 
-    const subsMatch = pathname.match(/^\/([^/]+)\/subtitles\/(movie|series)\/([^/]+?)\.json$/);
+    // Matches both /:token/subtitles/:type/:id.json AND /:token/subtitles/:type/:id/:extraArgs.json
+    const subsMatch = pathname.match(/^\/([^/]+)\/subtitles\/(movie|series)\/([^/]+)(?:\/[^/]+)?\.json$/);
     if (subsMatch) {
       try {
         const [, configToken, type, rawId] = subsMatch;
@@ -276,7 +302,8 @@ export default {
       }
     }
 
-    const streamMatch = pathname.match(/^\/([^/]+)\/stream\/(movie|series)\/([^/]+?)\.json$/);
+    // Matches both /:token/stream/:type/:id.json AND /:token/stream/:type/:id/:extraArgs.json
+    const streamMatch = pathname.match(/^\/([^/]+)\/stream\/(movie|series)\/([^/]+)(?:\/[^/]+)?\.json$/);
     if (streamMatch) {
       try {
         const [, configToken, type, rawId] = streamMatch;
@@ -297,7 +324,7 @@ export default {
         const engineMode = cfg.em || 'dual';
         const includeSubs = cfg.sub !== false;
 
-        const cacheKey = `v2:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
+        const cacheKey = `v3:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
         let rawStreams = playbackCache.get(cacheKey);
 
         const subtitlePromise = includeSubs
