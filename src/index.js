@@ -140,7 +140,7 @@ export default {
       }
     }
 
-    // Diagnostic route: /:configToken/debug (defaults to Inception tt1375666)
+    // Diagnostic route: /:configToken/debug
     const debugMatch = pathname.match(/^\/([^/]+)\/debug$/);
     if (debugMatch) {
       try {
@@ -154,10 +154,11 @@ export default {
         const meta = await resolveMediaMeta(parsedId, testType, env.TMDB_API_KEY);
         const quota = await checkFebboxQuota(cfg.t);
         const searchHits = meta ? await searchShowboxCatalog(meta.title) : [];
+        const febboxDebug = {};
         const showboxDebug = {};
 
         const [fbRes, sbRes] = await Promise.allSettled([
-          meta ? resolveFebboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, playbackMode: cfg.pm || 'both' }) : Promise.resolve([]),
+          meta ? resolveFebboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, playbackMode: cfg.pm || 'both', debugOut: febboxDebug }) : Promise.resolve([]),
           meta ? resolveNuvioShowboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, ossGroup: cfg.oss || '', debugOut: showboxDebug }) : Promise.resolve([]),
         ]);
 
@@ -169,6 +170,7 @@ export default {
           quota,
           meta,
           showboxCatalogHits: searchHits.length,
+          febboxDebug,
           febboxCount: fbRes.status === 'fulfilled' ? fbRes.value.length : 0,
           febboxError: fbRes.status === 'rejected' ? String(fbRes.reason) : null,
           showboxDebug,
