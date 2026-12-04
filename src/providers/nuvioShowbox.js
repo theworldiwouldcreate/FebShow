@@ -10,7 +10,7 @@ const GET_HEADERS = {
 
 async function fetchProxyWithRetry(url) {
   let lastStatus = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const resp = await fetch(url, { headers: GET_HEADERS });
       lastStatus = resp.status;
@@ -18,18 +18,69 @@ async function fetchProxyWithRetry(url) {
         const data = await resp.json();
         return { data, status: resp.status };
       }
-      if (resp.status >= 500 && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1500));
+      if ((resp.status === 429 || resp.status >= 500) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
         continue;
       }
       return { data: null, status: resp.status };
     } catch {
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1000));
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       }
     }
   }
   return { data: null, status: lastStatus || 'network_error' };
+}
+
+function normalizeVersionLinks(version) {
+  const out = [];
+  if (!version || typeof version !== 'object') return out;
+
+  const containers = [version.links, version.qualities, version.streams, version.files];
+  for (const container of containers) {
+    if (Array.isArray(container)) {
+      for (const item of container) {
+        if (typeof item === 'string' && item.startsWith('http')) {
+          out.push({ url: item, quality: null, size: null });
+        } else if (item && typeof item === 'object') {
+          const u = item.url || item.file || item.src || item.link || item.streamUrl;
+          if (u) {
+            out.push({
+              url: u,
+              quality: item.quality || item.label || item.res || item.resolution || null,
+              size: item.size || item.fileSize || null,
+            });
+          }
+        }
+      }
+    } else if (container && typeof container === 'object') {
+      for (const [qualKey, val] of Object.entries(container)) {
+        if (typeof val === 'string' && val.startsWith('http')) {
+          out.push({ url: val, quality: qualKey, size: null });
+        } else if (val && typeof val === 'object') {
+          const u = val.url || val.file || val.src || val.link;
+          if (u) {
+            out.push({
+              url: u,
+              quality: val.quality || val.label || qualKey,
+              size: val.size || val.fileSize || null,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const directUrl = version.url || version.file || version.src || version.link;
+  if (out.length === 0 && typeof directUrl === 'string' && directUrl.startsWith('http')) {
+    out.push({
+      url: directUrl,
+      quality: version.quality || version.label || null,
+      size: version.size || null,
+    });
+  }
+
+  return out;
 }
 
 async function extractDirectShareByMid(showboxId, mediaType, seasonNum, episodeNum, token, debugOut = null) {
@@ -153,57 +204,52 @@ export async function resolveNuvioShowboxEngine({ token, tmdbInfo, stremioType, 
     debugOut.proxyStatus = status;
     debugOut.proxySuccess = Boolean(data?.success);
     debugOut.showboxId = data?.id || data?.mid || null;
-    debugOut.versionsCount = Array.isArray(data?.versions) ? data.versions.length : 0;
+    debugOut.versionsType = Array.isArray(data?.versions) ? 'array' : typeof data?.versions;
+    debugOut.versionsSample = data?.versions ? JSON.stringify(data.versions).slice(0, 350) : null;
   }
 
   if (data) {
     showboxId = data.id || data.mid || data.data?.id || data.data?.mid || null;
+    const versionsList = Array.isArray(data.versions)
+      ? data.versions
+      : data.versions && typeof data.versions === 'object'
+      ? Object.values(data.versions)
+      : [];
 
-    if (data?.success && Array.isArray(data.versions)) {
-      let fallbackName = tmdbInfo.title || 'ShowBox';
-      if (mediaType === 'tv' && season && episode) {
-        fallbackName += `.S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
-      }
+    let fallbackName = tmdbInfo.title || 'ShowBox';
+    if (mediaType === 'tv' && season && episode) {
+      fallbackName += `.S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+    }
 
-      for (const version of data.versions) {
-        const verSize = cleanSizeLabel(version.size);
-        const linkList = Array.isArray(version.links)
-          ? version.links
-          : version.url
-          ? [{ url: version.url, quality: version.quality, size: version.size }]
-          : [];
+    for (const version of versionsList) {
+      const verSize = cleanSizeLabel(version?.size);
+      const linkList = normalizeVersionLinks(version);
+      const knownOrgSize =
+        verSize ||
+        linkList.map((l) => cleanSizeLabel(l.size)).find((s) => s !== null) ||
+        null;
 
-        // Find any valid size across links in this version so ORG and transcoded tiers can share it if needed
-        const knownOrgSize =
-          verSize ||
-          linkList
-            .map((l) => cleanSizeLabel(l.size))
-            .find((s) => s !== null) ||
-          null;
+      for (const link of linkList) {
+        if (!link.url) continue;
+        const isHls = /\.m3u8(\?|$)/i.test(link.url);
+        const rawQualUpper = String(link.quality || '').toUpperCase();
+        const normQual = parseQualityFromLabel(link.quality || version?.name || 'ORG');
+        const isOrg = rawQualUpper === 'ORG' || rawQualUpper === 'ORIGINAL' || normQual === 'ORG';
+        const sizeStr = cleanSizeLabel(link.size) || (isOrg ? knownOrgSize : null);
+        const sizeBytes = parseSizeToBytes(sizeStr);
 
-        for (const link of linkList) {
-          if (!link.url) continue;
-          const isHls = /\.m3u8(\?|$)/i.test(link.url);
-          const rawQualUpper = String(link.quality || '').toUpperCase();
-          const normQual = parseQualityFromLabel(link.quality || version.name || 'ORG');
-          const isOrg = rawQualUpper === 'ORG' || rawQualUpper === 'ORIGINAL' || normQual === 'ORG';
-          const sizeStr = cleanSizeLabel(link.size) || (isOrg ? knownOrgSize : null);
-          const sizeBytes = parseSizeToBytes(sizeStr);
+        if (mediaType === 'movie' && sizeBytes < 60 * 1024 * 1024) continue;
 
-          // Skip < 60 MB trailers/samples on movies
-          if (mediaType === 'movie' && sizeBytes < 60 * 1024 * 1024) continue;
-
-          streams.push({
-            url: link.url,
-            quality: normQual,
-            isOrg,
-            size: sizeStr,
-            videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
-            filename: version.name || fallbackName,
-            engine: 'ShowBox',
-            isHls,
-          });
-        }
+        streams.push({
+          url: link.url,
+          quality: normQual,
+          isOrg,
+          size: sizeStr,
+          videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
+          filename: version?.name || fallbackName,
+          engine: 'ShowBox',
+          isHls,
+        });
       }
     }
   }
