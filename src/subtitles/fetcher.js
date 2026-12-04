@@ -60,11 +60,17 @@ export function getLanguageDisplay(code) {
   return LANG_NAMES[c] || c.toUpperCase();
 }
 
-async function fetchWithTimeout(url, ms = 3500) {
+async function fetchJsonWithTimeout(url, ms = 6000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
-    const resp = await fetch(url, { signal: controller.signal });
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Accept': 'application/json',
+      },
+    });
     if (!resp.ok) return null;
     return await resp.json();
   } catch {
@@ -78,47 +84,56 @@ export async function fetchSubtitlesForMedia({ stremioType, imdbId, season, epis
   if (!imdbId || !imdbId.startsWith('tt')) return [];
 
   const resourceType = stremioType === 'series' ? 'series' : 'movie';
-  const lookupId =
-    resourceType === 'series' && season != null && episode != null
-      ? `${imdbId}:${Number(season)}:${Number(episode)}`
-      : imdbId;
+  const hasEpisode = resourceType === 'series' && season != null && episode != null;
+  const lookupId = hasEpisode ? `${imdbId}:${Number(season)}:${Number(episode)}` : imdbId;
 
-  const cacheKey = `subs:${resourceType}:${lookupId}`;
+  const cacheKey = `subs:v2:${resourceType}:${lookupId}`;
   let subs = subtitleCache.get(cacheKey);
 
   if (!subs) {
-    subs = [];
+    // Keep literal colons in OpenSubtitles v3 path (encoding ':' as '%3A' causes 404s)
+    const osUrl = `${OPENSUBS_V3_BASE}/${resourceType}/${lookupId}.json`;
+    const wyzieUrl = hasEpisode
+      ? `${WYZIE_BASE}?id=${encodeURIComponent(imdbId)}&season=${Number(season)}&episode=${Number(episode)}`
+      : `${WYZIE_BASE}?id=${encodeURIComponent(imdbId)}`;
 
-    const osData = await fetchWithTimeout(`${OPENSUBS_V3_BASE}/${resourceType}/${encodeURIComponent(lookupId)}.json`, 3500);
+    const [osRes, wyzieRes] = await Promise.allSettled([
+      fetchJsonWithTimeout(osUrl, 6000),
+      fetchJsonWithTimeout(wyzieUrl, 6000),
+    ]);
+
+    const combined = [];
+    const seenUrls = new Set();
+
+    const osData = osRes.status === 'fulfilled' ? osRes.value : null;
     if (osData && Array.isArray(osData.subtitles)) {
       for (const s of osData.subtitles) {
-        if (!s?.url) continue;
-        subs.push({
-          id: String(s.id || `os-${subs.length + 1}`),
+        if (!s?.url || seenUrls.has(s.url)) continue;
+        seenUrls.add(s.url);
+        const lang = normalizeLangCode(s.lang);
+        combined.push({
+          id: String(s.id || `os-${lang}-${combined.length + 1}`),
           url: s.url,
-          lang: normalizeLangCode(s.lang),
+          lang,
         });
       }
     }
 
-    if (subs.length === 0) {
-      const wyzieUrl =
-        resourceType === 'series' && season != null && episode != null
-          ? `${WYZIE_BASE}?id=${encodeURIComponent(imdbId)}&season=${Number(season)}&episode=${Number(episode)}`
-          : `${WYZIE_BASE}?id=${encodeURIComponent(imdbId)}`;
-      const wyzieData = await fetchWithTimeout(wyzieUrl, 3500);
-      if (Array.isArray(wyzieData)) {
-        for (const item of wyzieData) {
-          if (!item?.url) continue;
-          subs.push({
-            id: String(item.id || `wyzie-${subs.length + 1}`),
-            url: item.url,
-            lang: normalizeLangCode(item.language || item.lang),
-          });
-        }
+    const wyzieData = wyzieRes.status === 'fulfilled' ? wyzieRes.value : null;
+    if (Array.isArray(wyzieData)) {
+      for (const item of wyzieData) {
+        if (!item?.url || seenUrls.has(item.url)) continue;
+        seenUrls.add(item.url);
+        const lang = normalizeLangCode(item.language || item.lang);
+        combined.push({
+          id: String(item.id || `wyzie-${lang}-${combined.length + 1}`),
+          url: item.url,
+          lang,
+        });
       }
     }
 
+    subs = combined;
     if (subs.length > 0) {
       subtitleCache.set(cacheKey, subs, TTL_6H);
     }
@@ -139,11 +154,11 @@ export async function fetchSubtitlesForMedia({ stremioType, imdbId, season, epis
   for (const sub of sorted) {
     if (prefSet.size > 0 && !prefSet.has(sub.lang)) continue;
     const count = perLangCount.get(sub.lang) || 0;
-    if (count >= 3) continue;
+    if (count >= 4) continue;
     perLangCount.set(sub.lang, count + 1);
     filtered.push(sub);
-    if (filtered.length >= 18) break;
+    if (filtered.length >= 24) break;
   }
 
-  return filtered.length > 0 ? filtered : sorted.slice(0, 12);
+  return filtered.length > 0 ? filtered : sorted.slice(0, 16);
 }
