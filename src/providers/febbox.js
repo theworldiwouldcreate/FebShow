@@ -233,9 +233,6 @@ function decodeHtmlEntities(str) {
     .replace(/&gt;/g, '>');
 }
 
-/**
- * Extract every quality row containing `data-url="..."` regardless of tag or class name.
- */
 export function parseQualityListHtml(html) {
   if (!html || typeof html !== 'string') return [];
   const out = [];
