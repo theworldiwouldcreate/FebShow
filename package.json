@@ -1,0 +1,19 @@
+{
+  "name": "febshow-addon",
+  "version": "1.0.0",
+  "description": "FebShow — Unified FebBox + ShowBox Stremio & Nuvio addon with star-rated stream formatters and automatic episode/movie subtitles, hosted free on Cloudflare Workers.",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "node --check src/index.js && node --check src/config/crypto.js && node --check src/providers/febbox.js && node --check src/providers/nuvioShowbox.js && node --check src/providers/tmdb.js && node --check src/subtitles/fetcher.js && node --check src/stremio/formatters.js && node --check src/stremio/manifest.js"
+  },
+  "dependencies": {
+    "crypto-js": "^4.2.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.14.0"
+  }
+}
