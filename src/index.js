@@ -5,7 +5,7 @@ import {
   decodeConfigToken,
   hashToken,
 } from './config/crypto.js';
-import { resolveFebboxEngine, checkFebboxQuota, PLAYBACK_MODE } from './providers/febbox.js';
+import { resolveFebboxEngine, checkFebboxQuota, searchShowboxCatalog, PLAYBACK_MODE } from './providers/febbox.js';
 import { resolveNuvioShowboxEngine } from './providers/nuvioShowbox.js';
 import { parseStremioId, resolveMediaMeta, getAlternativeTitles } from './providers/tmdb.js';
 import { fetchSubtitlesForMedia } from './subtitles/fetcher.js';
@@ -140,35 +140,44 @@ export default {
       }
     }
 
-    // Diagnostic endpoint: /:configToken/debug?id=tt0111161&type=movie
+    // Diagnostic route: /:configToken/debug (defaults to Inception tt1375666)
     const debugMatch = pathname.match(/^\/([^/]+)\/debug$/);
     if (debugMatch) {
-      const cfg = await decodeConfigToken(debugMatch[1], env.CONFIG_SECRET);
-      if (!cfg?.t) {
+      try {
+        const cfg = await decodeConfigToken(debugMatch[1], env.CONFIG_SECRET);
+        if (!cfg?.t) {
+          return jsonResponse({ ok: false, reason: 'Token decryption failed.' });
+        }
+        const testId = url.searchParams.get('id') || 'tt1375666';
+        const testType = url.searchParams.get('type') || 'movie';
+        const parsedId = parseStremioId(testId);
+        const meta = await resolveMediaMeta(parsedId, testType, env.TMDB_API_KEY);
+        const quota = await checkFebboxQuota(cfg.t);
+        const searchHits = meta ? await searchShowboxCatalog(meta.title) : [];
+        const showboxDebug = {};
+
+        const [fbRes, sbRes] = await Promise.allSettled([
+          meta ? resolveFebboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, playbackMode: cfg.pm || 'both' }) : Promise.resolve([]),
+          meta ? resolveNuvioShowboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, ossGroup: cfg.oss || '', debugOut: showboxDebug }) : Promise.resolve([]),
+        ]);
+
         return jsonResponse({
-          ok: false,
-          reason: 'Token decryption failed — regenerate your install link on the home page now that CONFIG_SECRET is set.',
+          ok: true,
+          tokenLength: cfg.t.length,
+          engineMode: cfg.em || 'dual',
+          formatter: cfg.f || DEFAULT_FORMATTER,
+          quota,
+          meta,
+          showboxCatalogHits: searchHits.length,
+          febboxCount: fbRes.status === 'fulfilled' ? fbRes.value.length : 0,
+          febboxError: fbRes.status === 'rejected' ? String(fbRes.reason) : null,
+          showboxDebug,
+          showboxCount: sbRes.status === 'fulfilled' ? sbRes.value.length : 0,
+          showboxError: sbRes.status === 'rejected' ? String(sbRes.reason) : null,
         });
+      } catch (err) {
+        return jsonResponse({ ok: false, error: String(err?.message || err) }, 500);
       }
-      const testId = url.searchParams.get('id') || 'tt0111161';
-      const testType = url.searchParams.get('type') || 'movie';
-      const parsedId = parseStremioId(testId);
-      const meta = await resolveMediaMeta(parsedId, testType, env.TMDB_API_KEY);
-      const quota = await checkFebboxQuota(cfg.t);
-      const [fbRes, sbRes] = await Promise.allSettled([
-        meta ? resolveFebboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, playbackMode: cfg.pm || 'both' }) : Promise.resolve([]),
-        meta ? resolveNuvioShowboxEngine({ token: cfg.t, tmdbInfo: meta, stremioType: testType, ossGroup: cfg.oss || '' }) : Promise.resolve([]),
-      ]);
-      return jsonResponse({
-        ok: true,
-        engineMode: cfg.em || 'dual',
-        formatter: cfg.f || DEFAULT_FORMATTER,
-        quotaValid: quota.isValid,
-        quotaMessage: quota.message || null,
-        meta,
-        febboxCount: fbRes.status === 'fulfilled' ? fbRes.value.length : 0,
-        showboxCount: sbRes.status === 'fulfilled' ? sbRes.value.length : 0,
-      });
     }
 
     const manifestMatch = pathname.match(/^\/([^/]+)\/manifest\.json$/);
@@ -185,134 +194,142 @@ export default {
 
     const subsMatch = pathname.match(/^\/([^/]+)\/subtitles\/(movie|series)\/([^/]+?)\.json$/);
     if (subsMatch) {
-      const [, configToken, type, rawId] = subsMatch;
-      const cfg = await decodeConfigToken(configToken, env.CONFIG_SECRET);
-      if (!cfg?.t || cfg.sub === false) {
+      try {
+        const [, configToken, type, rawId] = subsMatch;
+        const cfg = await decodeConfigToken(configToken, env.CONFIG_SECRET);
+        if (!cfg?.t || cfg.sub === false) {
+          return jsonResponse({ subtitles: [] });
+        }
+
+        const parsedId = parseStremioId(decodeURIComponent(rawId));
+        let imdbId = parsedId.imdbId;
+        if (!imdbId && parsedId.tmdbId) {
+          const meta = await resolveMediaMeta(parsedId, type, env.TMDB_API_KEY);
+          imdbId = meta?.imdbId || null;
+        }
+
+        const subtitles = await fetchSubtitlesForMedia({
+          stremioType: type,
+          imdbId,
+          season: parsedId.season,
+          episode: parsedId.episode,
+          preferredLangs: cfg.langs || [],
+        });
+
+        return jsonResponse({ subtitles });
+      } catch {
         return jsonResponse({ subtitles: [] });
       }
-
-      const parsedId = parseStremioId(decodeURIComponent(rawId));
-      let imdbId = parsedId.imdbId;
-      if (!imdbId && parsedId.tmdbId) {
-        const meta = await resolveMediaMeta(parsedId, type, env.TMDB_API_KEY);
-        imdbId = meta?.imdbId || null;
-      }
-
-      const subtitles = await fetchSubtitlesForMedia({
-        stremioType: type,
-        imdbId,
-        season: parsedId.season,
-        episode: parsedId.episode,
-        preferredLangs: cfg.langs || [],
-      });
-
-      return jsonResponse({ subtitles });
     }
 
     const streamMatch = pathname.match(/^\/([^/]+)\/stream\/(movie|series)\/([^/]+?)\.json$/);
     if (streamMatch) {
-      const [, configToken, type, rawId] = streamMatch;
-      const cfg = await decodeConfigToken(configToken, env.CONFIG_SECRET);
-      if (!cfg?.t) {
-        return jsonResponse({ streams: [] });
-      }
+      try {
+        const [, configToken, type, rawId] = streamMatch;
+        const cfg = await decodeConfigToken(configToken, env.CONFIG_SECRET);
+        if (!cfg?.t) {
+          return jsonResponse({ streams: [] });
+        }
 
-      const parsedId = parseStremioId(decodeURIComponent(rawId));
-      const meta = await resolveMediaMeta(parsedId, type, env.TMDB_API_KEY);
-      if (!meta) {
-        return jsonResponse({ streams: [] });
-      }
+        const parsedId = parseStremioId(decodeURIComponent(rawId));
+        const meta = await resolveMediaMeta(parsedId, type, env.TMDB_API_KEY);
+        if (!meta) {
+          return jsonResponse({ streams: [] });
+        }
 
-      const cleanTitle = buildCleanTitle(meta, type, parsedId.season, parsedId.episode);
-      const tokenHash = await hashToken(cfg.t);
-      const playbackMode = cfg.pm || PLAYBACK_MODE.BOTH;
-      const engineMode = cfg.em || 'dual';
-      const includeSubs = cfg.sub !== false;
+        const cleanTitle = buildCleanTitle(meta, type, parsedId.season, parsedId.episode);
+        const tokenHash = await hashToken(cfg.t);
+        const playbackMode = cfg.pm || PLAYBACK_MODE.BOTH;
+        const engineMode = cfg.em || 'dual';
+        const includeSubs = cfg.sub !== false;
 
-      const cacheKey = `${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
-      let rawStreams = playbackCache.get(cacheKey);
+        const cacheKey = `${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
+        let rawStreams = playbackCache.get(cacheKey);
 
-      const subtitlePromise = includeSubs
-        ? fetchSubtitlesForMedia({
-            stremioType: type,
-            imdbId: meta.imdbId || parsedId.imdbId,
-            season: parsedId.season,
-            episode: parsedId.episode,
-            preferredLangs: cfg.langs || [],
-          })
-        : Promise.resolve([]);
-
-      if (!rawStreams) {
-        const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, env.TMDB_API_KEY);
-        const tmdbInfo = { ...meta, altTitles };
-
-        const tasks = [];
-        if (engineMode === 'dual' || engineMode === 'febbox') {
-          tasks.push(
-            resolveFebboxEngine({
-              token: cfg.t,
-              tmdbInfo,
+        const subtitlePromise = includeSubs
+          ? fetchSubtitlesForMedia({
               stremioType: type,
+              imdbId: meta.imdbId || parsedId.imdbId,
               season: parsedId.season,
               episode: parsedId.episode,
-              playbackMode,
+              preferredLangs: cfg.langs || [],
             })
-          );
+          : Promise.resolve([]);
+
+        if (!rawStreams) {
+          const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, env.TMDB_API_KEY);
+          const tmdbInfo = { ...meta, altTitles };
+
+          const tasks = [];
+          if (engineMode === 'dual' || engineMode === 'febbox') {
+            tasks.push(
+              resolveFebboxEngine({
+                token: cfg.t,
+                tmdbInfo,
+                stremioType: type,
+                season: parsedId.season,
+                episode: parsedId.episode,
+                playbackMode,
+              })
+            );
+          }
+          if (engineMode === 'dual' || engineMode === 'showbox') {
+            tasks.push(
+              resolveNuvioShowboxEngine({
+                token: cfg.t,
+                tmdbInfo,
+                stremioType: type,
+                season: parsedId.season,
+                episode: parsedId.episode,
+                ossGroup: cfg.oss || '',
+              })
+            );
+          }
+
+          const settled = await Promise.allSettled(tasks);
+          const combined = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+          rawStreams = sortStreamsByStarTier(deduplicateStreams(combined));
+
+          if (rawStreams.length > 0) {
+            playbackCache.set(cacheKey, rawStreams, 5 * 60 * 1000);
+          }
         }
-        if (engineMode === 'dual' || engineMode === 'showbox') {
-          tasks.push(
-            resolveNuvioShowboxEngine({
-              token: cfg.t,
-              tmdbInfo,
-              stremioType: type,
-              season: parsedId.season,
-              episode: parsedId.episode,
-              ossGroup: cfg.oss || '',
-            })
-          );
-        }
 
-        const settled = await Promise.allSettled(tasks);
-        const combined = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-        rawStreams = sortStreamsByStarTier(deduplicateStreams(combined));
+        const subtitles = await subtitlePromise;
+        const formatter = FORMATTER_IDS.has(cfg.f) ? cfg.f : DEFAULT_FORMATTER;
 
-        if (rawStreams.length > 0) {
-          playbackCache.set(cacheKey, rawStreams, 5 * 60 * 1000);
-        }
-      }
+        const streams = rawStreams.map((s) => {
+          const card = formatStreamCard(s, {
+            formatter,
+            cleanTitle,
+            addonLabel: cfg.n || '',
+            subtitles,
+          });
 
-      const subtitles = await subtitlePromise;
-      const formatter = FORMATTER_IDS.has(cfg.f) ? cfg.f : DEFAULT_FORMATTER;
+          const streamObj = {
+            name: card.name,
+            title: card.title,
+            url: s.url,
+            behaviorHints: {
+              filename: s.filename,
+              bingeGroup: `febshow-${s.quality || 'org'}${s.isHls ? '-hls' : ''}`,
+              notWebReady: Boolean(s.isHls),
+              ...(s.videoSizeBytes ? { videoSize: s.videoSizeBytes } : {}),
+              ...(s.headers ? { proxyHeaders: { request: s.headers } } : {}),
+            },
+          };
 
-      const streams = rawStreams.map((s) => {
-        const card = formatStreamCard(s, {
-          formatter,
-          cleanTitle,
-          addonLabel: cfg.n || '',
-          subtitles,
+          if (includeSubs && subtitles.length > 0) {
+            streamObj.subtitles = subtitles;
+          }
+
+          return streamObj;
         });
 
-        const streamObj = {
-          name: card.name,
-          title: card.title,
-          url: s.url,
-          behaviorHints: {
-            filename: s.filename,
-            bingeGroup: `febshow-${s.quality || 'org'}${s.isHls ? '-hls' : ''}`,
-            notWebReady: Boolean(s.isHls),
-            ...(s.videoSizeBytes ? { videoSize: s.videoSizeBytes } : {}),
-            ...(s.headers ? { proxyHeaders: { request: s.headers } } : {}),
-          },
-        };
-
-        if (includeSubs && subtitles.length > 0) {
-          streamObj.subtitles = subtitles;
-        }
-
-        return streamObj;
-      });
-
-      return jsonResponse({ streams });
+        return jsonResponse({ streams });
+      } catch {
+        return jsonResponse({ streams: [] });
+      }
     }
 
     if (env.ASSETS) {
