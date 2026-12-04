@@ -186,22 +186,36 @@ export async function resolveShareKeyForTitle(tmdbInfo, debugOut = null) {
 
 export function parseQualityFromLabel(label) {
   if (!label) return 'ORG';
-  const l = String(label).toLowerCase();
+  const l = String(label).toLowerCase().trim();
   if (l === 'org' || l === 'original') return 'ORG';
   if (l.includes('2160p') || l.includes('2160') || l.includes('4k') || l.includes('uhd')) return '4K';
   if (l.includes('1440p') || l.includes('1440') || l.includes('2k')) return '1440p';
   if (l.includes('1080p') || l.includes('1080') || l.includes('fhd')) return '1080p';
-  if (l.includes('720p') || l.includes('720') || l.includes('hd')) return '720p';
-  if (l.includes('480p') || l.includes('480') || l.includes('sd')) return '480p';
+  if (l.includes('720p') || l.includes('720') || l === 'hd') return '720p';
+  if (l.includes('480p') || l.includes('480') || l === 'sd') return '480p';
   if (l.includes('360p') || l.includes('360')) return '360p';
   return 'ORG';
 }
 
+export function cleanSizeLabel(sizeStr) {
+  if (!sizeStr) return null;
+  if (typeof sizeStr === 'number' && Number.isFinite(sizeStr) && sizeStr > 0) {
+    const gb = sizeStr / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(2)} GB`;
+    const mb = sizeStr / (1024 * 1024);
+    return `${mb.toFixed(2)} MB`;
+  }
+  const s = String(sizeStr).trim();
+  if (!s || /^(unknown|n\/a|none|null|undefined|0|0\s*b)$/i.test(s)) return null;
+  return s;
+}
+
 export function parseSizeToBytes(sizeString) {
-  if (!sizeString || typeof sizeString !== 'string') return Number.MAX_SAFE_INTEGER;
-  const s = sizeString.toLowerCase();
-  const units = { gb: 1024 ** 3, mb: 1024 ** 2, kb: 1024, b: 1 };
-  const match = s.match(/([\d.]+)\s*(gb|mb|kb|b)/);
+  const cleaned = cleanSizeLabel(sizeString);
+  if (!cleaned) return Number.MAX_SAFE_INTEGER;
+  const s = cleaned.toLowerCase();
+  const units = { tb: 1024 ** 4, gb: 1024 ** 3, mb: 1024 ** 2, kb: 1024, b: 1 };
+  const match = s.match(/([\d.]+)\s*(tb|gb|mb|kb|b)/);
   if (match) {
     const val = parseFloat(match[1]);
     const unit = units[match[2]];
@@ -219,22 +233,33 @@ function decodeHtmlEntities(str) {
     .replace(/&gt;/g, '>');
 }
 
+/**
+ * Parse every `.file_quality` div strictly within its own tag boundaries
+ * (never slicing backward into a previous quality block).
+ */
 export function parseQualityListHtml(html) {
   if (!html || typeof html !== 'string') return [];
   const out = [];
-  const urlAttrRe = /data-url\s*=\s*["']([^"']+)["']/gi;
+  const divOpenRe = /<div\b([^>]*\bclass\s*=\s*["'][^"']*\bfile_quality\b[^"']*["'][^>]*)>/gi;
+  const matches = [];
   let m;
-  while ((m = urlAttrRe.exec(html)) !== null) {
-    const url = decodeHtmlEntities(m[1]);
+  while ((m = divOpenRe.exec(html)) !== null) {
+    matches.push({ index: m.index, endOfOpenTag: m.index + m[0].length, attrs: m[1] });
+  }
+
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const nextStart = i + 1 < matches.length ? matches[i + 1].index : html.length;
+    const innerHtml = html.slice(cur.endOfOpenTag, nextStart);
+
+    const urlMatch = cur.attrs.match(/data-url\s*=\s*["']([^"']+)["']/i);
+    if (!urlMatch) continue;
+    const url = decodeHtmlEntities(urlMatch[1]);
     if (!url || !url.startsWith('http')) continue;
 
-    const start = Math.max(0, m.index - 180);
-    const end = Math.min(html.length, m.index + 650);
-    const block = html.slice(start, end);
-
-    const qualMatch = block.match(/data-quality\s*=\s*["']([^"']+)["']/i);
-    const nameMatch = block.match(/class\s*=\s*["'][^"']*\bname\b[^"']*["'][^>]*>([^<]+)</i);
-    const sizeMatch = block.match(/class\s*=\s*["'][^"']*\bsize\b[^"']*["'][^>]*>([^<]+)</i);
+    const qualMatch = cur.attrs.match(/data-quality\s*=\s*["']([^"']+)["']/i);
+    const nameMatch = innerHtml.match(/class\s*=\s*["'][^"']*\bname\b[^"']*["'][^>]*>([^<]+)</i);
+    const sizeMatch = innerHtml.match(/class\s*=\s*["'][^"']*\bsize\b[^"']*["'][^>]*>([^<]+)</i);
 
     const rawQual = qualMatch ? qualMatch[1].trim() : nameMatch ? nameMatch[1].trim() : 'ORG';
     out.push({
@@ -242,7 +267,7 @@ export function parseQualityListHtml(html) {
       quality: parseQualityFromLabel(rawQual),
       rawQuality: rawQual.toUpperCase(),
       name: nameMatch ? nameMatch[1].trim() : undefined,
-      size: sizeMatch ? sizeMatch[1].trim() : undefined,
+      size: cleanSizeLabel(sizeMatch ? sizeMatch[1].trim() : null),
     });
   }
   return out;
@@ -269,7 +294,7 @@ async function listShareFiles({ token, shareKey, parentId = 0, debugOut = null }
     fid: String(f.fid),
     name: f.file_name || f.name || '',
     isDir: Boolean(f.is_dir) || f.type === 'folder',
-    size: f.file_size || f.size || null,
+    size: cleanSizeLabel(f.file_size || f.size || null),
   }));
 }
 
@@ -304,13 +329,21 @@ async function getVideoQualityLinks({ token, shareKey, fid, debugOut = null }) {
   const html = typeof data?.html === 'string' ? data.html : '';
   if (debugOut) {
     debugOut.qualityHtmlLen = html.length;
-    debugOut.qualitySnippet = html.slice(0, 220);
   }
   return html;
 }
 
 function isLikelyVideo(name) {
   return /\.(mp4|mkv|avi|mov|webm|m3u8|ts)$/i.test(String(name || ''));
+}
+
+function isSampleOrTrailer(name, sizeStr) {
+  const lower = String(name || '').toLowerCase();
+  if (/\b(sample|trailer|teaser|featurette|promo)\b/.test(lower)) return true;
+  const bytes = parseSizeToBytes(sizeStr);
+  // Skip tiny < 60 MB clips when real movie/episode files exist
+  if (bytes < 60 * 1024 * 1024) return true;
+  return false;
 }
 
 function isHlsUrl(url) {
@@ -328,7 +361,7 @@ function matchesEpisode(filename, season, episode) {
   ].some((re) => re.test(filename));
 }
 
-async function resolveFileStreams({ token, shareKey, fid, fileName, playbackMode, debugOut = null }) {
+async function resolveFileStreams({ token, shareKey, fid, fileName, fileSize, playbackMode, debugOut = null }) {
   const html = await getVideoQualityLinks({ token, shareKey, fid, debugOut });
   const links = parseQualityListHtml(html);
   const streams = [];
@@ -341,12 +374,13 @@ async function resolveFileStreams({ token, shareKey, fid, fileName, playbackMode
     if (playbackMode === PLAYBACK_MODE.DIRECT && !isOrg) continue;
     if (playbackMode === PLAYBACK_MODE.EXPERIMENTAL_HLS && isOrg) continue;
 
-    const sizeBytes = parseSizeToBytes(l.size);
+    const resolvedSize = cleanSizeLabel(l.size) || (isOrg ? cleanSizeLabel(fileSize) : null);
+    const sizeBytes = parseSizeToBytes(resolvedSize);
     streams.push({
       url: l.url,
       quality: l.quality,
       isOrg,
-      size: l.size || null,
+      size: resolvedSize,
       videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
       filename: fileName || l.name || 'video',
       engine: 'FebBox',
@@ -363,10 +397,13 @@ export async function resolveFebboxEngine({ token, tmdbInfo, stremioType, season
   if (stremioType === 'movie') {
     const files = await listAllFiles({ token, shareKey, debugOut });
     if (debugOut) debugOut.filesFound = files.length;
-    const videos = files.filter((f) => isLikelyVideo(f.name));
+    const allVideos = files.filter((f) => isLikelyVideo(f.name));
+    const mainVideos = allVideos.filter((f) => !isSampleOrTrailer(f.name, f.size));
+    const videos = mainVideos.length > 0 ? mainVideos : allVideos;
+
     const allStreams = [];
     for (const f of videos) {
-      const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, playbackMode, debugOut });
+      const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, fileSize: f.size, playbackMode, debugOut });
       allStreams.push(...s);
     }
     return allStreams;
@@ -387,7 +424,7 @@ export async function resolveFebboxEngine({ token, tmdbInfo, stremioType, season
   const matches = files.filter((f) => isLikelyVideo(f.name) && matchesEpisode(f.name, season, episode));
   const allStreams = [];
   for (const f of matches) {
-    const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, playbackMode, debugOut });
+    const s = await resolveFileStreams({ token, shareKey, fid: f.fid, fileName: f.name, fileSize: f.size, playbackMode, debugOut });
     allStreams.push(...s);
   }
   return allStreams;
