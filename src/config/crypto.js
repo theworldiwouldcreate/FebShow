@@ -27,10 +27,6 @@ async function deriveAesKey(secret) {
   return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
-/**
- * Normalize a FebBox `ui` token: strips `ui=` prefix and automatically
- * decrypts Base64 `eyJ...` JWT/3DES tokens (from Nuvio/ShowBox setups).
- */
 export function normalizeFebboxToken(raw) {
   if (!raw || typeof raw !== 'string') return '';
   let t = raw.trim();
@@ -72,9 +68,6 @@ export function isPlausibleToken(token) {
   return true;
 }
 
-/**
- * Encrypt user configuration into an opaque AES-256-GCM URL-safe token.
- */
 export async function encodeConfigToken(payload, secret) {
   const key = await deriveAesKey(secret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -88,9 +81,6 @@ export async function encodeConfigToken(payload, secret) {
   return toBase64Url(packed);
 }
 
-/**
- * Decrypt an opaque AES-256-GCM config token.
- */
 export async function decodeConfigToken(token, secret) {
   if (!token || typeof token !== 'string') return null;
   try {
