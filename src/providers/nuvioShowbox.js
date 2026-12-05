@@ -114,21 +114,36 @@ function parseQualityHtml(html) {
   return out;
 }
 
+async function fetchJsonSafe(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...options, signal: controller.signal });
+    if (!resp.ok) return { ok: false, status: resp.status, data: null };
+    const data = await resp.json();
+    return { ok: true, status: resp.status, data };
+  } catch (err) {
+    return { ok: false, status: 'error', data: null, error: String(err?.message || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function extractFebBoxShare(showboxId, mediaType, seasonNum, episodeNum, uiToken) {
   const streams = [];
   try {
     const boxType = mediaType === 'tv' ? 2 : 1;
     const sharePageUrl = `https://www.febbox.com/mbp/to_share_page?box_type=${boxType}&mid=${encodeURIComponent(showboxId)}&json=1`;
-    const shareRes = await fetch(sharePageUrl).then((r) => r.json());
-    if (!shareRes || shareRes.code !== 1 || !shareRes.data) return [];
+    const { ok: shareOk, data: shareRes } = await fetchJsonSafe(sharePageUrl, {}, 7000);
+    if (!shareOk || !shareRes || shareRes.code !== 1 || !shareRes.data) return [];
 
     const shareLink = shareRes.data.share_link || shareRes.data.shareLink;
     if (!shareLink) return [];
     const shareKey = shareLink.split('/').filter(Boolean).pop();
 
     const listUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}`;
-    const listRes = await fetch(listUrl, { headers: { 'Accept-Language': 'en' } }).then((r) => r.json());
-    if (!listRes || listRes.code !== 1 || !Array.isArray(listRes.data?.file_list)) return [];
+    const { ok: listOk, data: listRes } = await fetchJsonSafe(listUrl, { headers: { 'Accept-Language': 'en' } }, 7000);
+    if (!listOk || !listRes || listRes.code !== 1 || !Array.isArray(listRes.data?.file_list)) return [];
 
     let fids = [];
     if (mediaType === 'movie') {
@@ -140,8 +155,8 @@ async function extractFebBoxShare(showboxId, mediaType, seasonNum, episodeNum, u
       );
       if (!seasonFolder) return [];
       const seasonListUrl = `https://www.febbox.com/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&parent_id=${seasonFolder.fid}&page=1`;
-      const seasonRes = await fetch(seasonListUrl, { headers: { 'Accept-Language': 'en' } }).then((r) => r.json());
-      if (!seasonRes || seasonRes.code !== 1 || !Array.isArray(seasonRes.data?.file_list)) return [];
+      const { ok: sOk, data: seasonRes } = await fetchJsonSafe(seasonListUrl, { headers: { 'Accept-Language': 'en' } }, 7000);
+      if (!sOk || !seasonRes || seasonRes.code !== 1 || !Array.isArray(seasonRes.data?.file_list)) return [];
 
       const seasonSlug = String(seasonNum).padStart(2, '0');
       const episodeSlug = String(episodeNum).padStart(2, '0');
@@ -156,13 +171,13 @@ async function extractFebBoxShare(showboxId, mediaType, seasonNum, episodeNum, u
     const formattedCookie = uiToken.startsWith('ui=') ? uiToken : `ui=${uiToken}`;
     for (const file of fids) {
       const qualityUrl = `https://www.febbox.com/console/video_quality_list?fid=${encodeURIComponent(file.fid)}&share_key=${encodeURIComponent(shareKey)}`;
-      const qualityRes = await fetch(qualityUrl, {
-        headers: { Cookie: formattedCookie },
-      })
-        .then((r) => r.json())
-        .catch(() => null);
+      const { ok: qOk, data: qualityRes } = await fetchJsonSafe(
+        qualityUrl,
+        { headers: { Cookie: formattedCookie } },
+        7000
+      );
 
-      if (!qualityRes || !qualityRes.html) continue;
+      if (!qOk || !qualityRes || !qualityRes.html) continue;
       const parsed = parseQualityHtml(qualityRes.html);
       for (const q of parsed) {
         const isHls = /\.m3u8(\?|$)/i.test(q.url);
@@ -205,58 +220,54 @@ export async function getNuvioShowboxStreams({ token, tmdbInfo, stremioType, sea
   let showboxId = null;
   let streams = [];
 
-  try {
-    const response = await fetch(proxyUrl, { headers: WORKING_HEADERS });
-    if (debugOut) debugOut.proxyStatus = response.status;
-    if (response.ok) {
-      const data = await response.json();
-      if (debugOut) {
-        debugOut.proxySuccess = Boolean(data?.success);
-        debugOut.versionsCount = Array.isArray(data?.versions) ? data.versions.length : 0;
+  const { ok, status, data, error } = await fetchJsonSafe(proxyUrl, { headers: WORKING_HEADERS }, 9000);
+  if (debugOut) {
+    debugOut.proxyStatus = status;
+    debugOut.proxyError = error || null;
+    debugOut.proxySuccess = Boolean(data?.success);
+    debugOut.versionsCount = Array.isArray(data?.versions) ? data.versions.length : 0;
+  }
+
+  if (ok && data) {
+    if (data.id || data.mid) {
+      showboxId = data.id || data.mid;
+    } else if (data.data && (data.data.id || data.data.mid)) {
+      showboxId = data.data.id || data.data.mid;
+    }
+
+    if (data.success && Array.isArray(data.versions)) {
+      let fallbackTitle = tmdbInfo.title || 'ShowBox';
+      if (mediaType === 'tv' && season && episode) {
+        fallbackTitle = `${tmdbInfo.title || 'ShowBox'}.S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
       }
 
-      if (data.id || data.mid) {
-        showboxId = data.id || data.mid;
-      } else if (data.data && (data.data.id || data.data.mid)) {
-        showboxId = data.data.id || data.data.mid;
-      }
+      for (const version of data.versions) {
+        const versionName = version.name || fallbackTitle;
+        const versionSize = cleanSizeLabel(version.size);
+        if (!Array.isArray(version.links)) continue;
 
-      if (data && data.success && Array.isArray(data.versions)) {
-        let fallbackTitle = tmdbInfo.title || 'ShowBox';
-        if (mediaType === 'tv' && season && episode) {
-          fallbackTitle = `${tmdbInfo.title || 'ShowBox'}.S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
-        }
+        for (const link of version.links) {
+          if (!link.url) continue;
+          const isHls = /\.m3u8(\?|$)/i.test(link.url);
+          const rawQual = String(link.quality || '').toUpperCase().trim();
+          const normalizedQuality = normalizeQuality(link.quality || 'ORG');
+          const isOrg = rawQual === 'ORG' || rawQual === 'ORIGINAL' || normalizedQuality === 'ORG';
+          const linkSize = cleanSizeLabel(link.size) || (isOrg ? versionSize : null);
+          const sizeBytes = parseSizeToBytes(linkSize);
 
-        for (const version of data.versions) {
-          const versionName = version.name || fallbackTitle;
-          const versionSize = cleanSizeLabel(version.size);
-          if (!Array.isArray(version.links)) continue;
-
-          for (const link of version.links) {
-            if (!link.url) continue;
-            const isHls = /\.m3u8(\?|$)/i.test(link.url);
-            const rawQual = String(link.quality || '').toUpperCase().trim();
-            const normalizedQuality = normalizeQuality(link.quality || 'ORG');
-            const isOrg = rawQual === 'ORG' || rawQual === 'ORIGINAL' || normalizedQuality === 'ORG';
-            const linkSize = cleanSizeLabel(link.size) || (isOrg ? versionSize : null);
-            const sizeBytes = parseSizeToBytes(linkSize);
-
-            streams.push({
-              url: link.url,
-              quality: normalizedQuality,
-              isOrg,
-              size: linkSize,
-              videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
-              filename: versionName,
-              headers: VIDEO_HEADERS,
-              isHls,
-            });
-          }
+          streams.push({
+            url: link.url,
+            quality: normalizedQuality,
+            isOrg,
+            size: linkSize,
+            videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
+            filename: versionName,
+            headers: VIDEO_HEADERS,
+            isHls,
+          });
         }
       }
     }
-  } catch (err) {
-    if (debugOut) debugOut.proxyError = String(err?.message || err);
   }
 
   if (showboxId) {
