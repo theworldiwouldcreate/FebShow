@@ -3,6 +3,7 @@ import CryptoJS from 'crypto-js';
 const TMDB_API_KEY = '439c478a771f35c05022f9feabcca01c';
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
 const DEFAULT_API_BASE = 'https://id-mapping-api-showbox-proxy.hf.space/api/media';
+const SHOWBOX_ORIGIN = 'https://www.showbox.media';
 const FEBBOX_ORIGIN = 'https://www.febbox.com';
 
 const WORKING_HEADERS = {
@@ -11,6 +12,13 @@ const WORKING_HEADERS = {
   Accept: 'application/json',
   'Accept-Language': 'en-US,en;q=0.9',
   'Content-Type': 'application/json',
+};
+
+const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
 };
 
 const VIDEO_HEADERS = {
@@ -45,7 +53,7 @@ function decryptUiToken(rawToken) {
         }
       }
     } catch {
-      // Keep raw token if not encrypted payload
+      // Keep raw token if not an encrypted payload
     }
   }
   return t;
@@ -163,77 +171,155 @@ async function fetchTMDBDetails(tmdbId, mediaType, apiKey) {
   }
 }
 
-async function extractFebBoxShare(showboxId, mediaType, seasonNum, episodeNum, uiToken) {
+async function resolveFilesFromShareKey(shareKey, mediaType, seasonNum, episodeNum, uiToken) {
   const streams = [];
+  if (!shareKey) return streams;
+  const formattedCookie = uiToken.startsWith('ui=') ? uiToken : `ui=${uiToken}`;
+
+  const listUrl = `${FEBBOX_ORIGIN}/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&pwd=&parent_id=0&is_html=0`;
+  const listRes = await fetch(listUrl, {
+    headers: {
+      ...BROWSER_HEADERS,
+      'X-Requested-With': 'XMLHttpRequest',
+      Referer: `${FEBBOX_ORIGIN}/share/${shareKey}`,
+      Cookie: formattedCookie,
+    },
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null);
+
+  if (!listRes || listRes.code !== 1 || !Array.isArray(listRes.data?.file_list)) return [];
+
+  let targetFiles = [];
+  if (mediaType === 'movie') {
+    targetFiles = listRes.data.file_list.filter((f) => !f.is_dir);
+  } else {
+    const seasonFolder = listRes.data.file_list.find(
+      (f) => f.is_dir && f.file_name && new RegExp(`season[^0-9]{0,3}0*${Number(seasonNum)}\\b`, 'i').test(f.file_name)
+    );
+    if (!seasonFolder) return [];
+    const sUrl = `${FEBBOX_ORIGIN}/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&parent_id=${encodeURIComponent(seasonFolder.fid)}&page=1&is_html=0`;
+    const sRes = await fetch(sUrl, {
+      headers: {
+        ...BROWSER_HEADERS,
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: `${FEBBOX_ORIGIN}/share/${shareKey}`,
+        Cookie: formattedCookie,
+      },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+
+    if (!sRes || sRes.code !== 1 || !Array.isArray(sRes.data?.file_list)) return [];
+    const sPad = String(seasonNum).padStart(2, '0');
+    const ePad = String(episodeNum).padStart(2, '0');
+    targetFiles = sRes.data.file_list.filter(
+      (f) =>
+        !f.is_dir &&
+        f.file_name &&
+        (f.file_name.toLowerCase().includes(`s${sPad}e${ePad}`) ||
+          f.file_name.toLowerCase().includes(`s${seasonNum}e${episodeNum}`))
+    );
+  }
+
+  for (const file of targetFiles) {
+    const qUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(file.fid)}&share_key=${encodeURIComponent(shareKey)}`;
+    const qRes = await fetch(qUrl, {
+      headers: {
+        ...BROWSER_HEADERS,
+        'X-Requested-With': 'XMLHttpRequest',
+        Referer: `${FEBBOX_ORIGIN}/share/${shareKey}`,
+        Cookie: formattedCookie,
+      },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+
+    if (!qRes || !qRes.html) continue;
+    const parsed = parseQualityHtmlBlocks(qRes.html);
+    for (const q of parsed) {
+      const isHls = /\.m3u8(\?|$)/i.test(q.url);
+      const isOrg = q.rawQuality === 'ORG' || q.rawQuality === 'ORIGINAL' || q.quality === 'ORG';
+      const sizeStr = q.size || cleanSizeLabel(file.file_size || file.size);
+      const sizeBytes = parseSizeToBytes(sizeStr);
+      streams.push({
+        url: q.url,
+        quality: q.quality,
+        isOrg,
+        size: sizeStr,
+        videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
+        filename: file.file_name || 'ShowBox Stream',
+        headers: VIDEO_HEADERS,
+        isHls,
+      });
+    }
+  }
+
+  return streams;
+}
+
+async function extractFebBoxShare(showboxId, mediaType, seasonNum, episodeNum, uiToken) {
   try {
     const boxType = mediaType === 'tv' ? 2 : 1;
     const sharePageUrl = `${FEBBOX_ORIGIN}/mbp/to_share_page?box_type=${boxType}&mid=${encodeURIComponent(showboxId)}&json=1`;
-    const shareRes = await fetch(sharePageUrl).then((r) => r.json());
+    const shareRes = await fetch(sharePageUrl, { headers: BROWSER_HEADERS })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
     if (!shareRes || shareRes.code !== 1 || !shareRes.data) return [];
 
     const shareLink = shareRes.data.share_link || shareRes.data.shareLink;
     if (!shareLink) return [];
     const shareKey = shareLink.split('/').filter(Boolean).pop();
+    return await resolveFilesFromShareKey(shareKey, mediaType, seasonNum, episodeNum, uiToken);
+  } catch {
+    return [];
+  }
+}
 
-    const listUrl = `${FEBBOX_ORIGIN}/file/file_share_list?share_key=${encodeURIComponent(shareKey)}`;
-    const listRes = await fetch(listUrl, { headers: { 'Accept-Language': 'en' } }).then((r) => r.json());
-    if (!listRes || listRes.code !== 1 || !Array.isArray(listRes.data?.file_list)) return [];
+async function fallbackDirectShowboxSearch(mediaInfo, mediaType, seasonNum, episodeNum, uiToken) {
+  if (!mediaInfo?.title) return [];
+  try {
+    const cleanTitle = mediaInfo.title.replace(/[^a-z0-9]+/gi, ' ').trim();
+    const searchUrl = `${SHOWBOX_ORIGIN}/search?keyword=${encodeURIComponent(cleanTitle)}`;
+    const html = await fetch(searchUrl, { headers: BROWSER_HEADERS })
+      .then((r) => (r.ok ? r.text() : ''))
+      .catch(() => '');
+    if (!html) return [];
 
-    let fids = [];
-    if (mediaType === 'movie') {
-      fids = listRes.data.file_list.filter((f) => !f.is_dir);
-    } else {
-      const seasonName = `season ${seasonNum}`;
-      const seasonFolder = listRes.data.file_list.find(
-        (f) => f.file_name && f.file_name.toLowerCase() === seasonName
-      );
-      if (!seasonFolder) return [];
-      const seasonListUrl = `${FEBBOX_ORIGIN}/file/file_share_list?share_key=${encodeURIComponent(shareKey)}&parent_id=${seasonFolder.fid}&page=1`;
-      const seasonRes = await fetch(seasonListUrl, { headers: { 'Accept-Language': 'en' } }).then((r) => r.json());
-      if (!seasonRes || seasonRes.code !== 1 || !Array.isArray(seasonRes.data?.file_list)) return [];
-
-      const seasonSlug = String(seasonNum).padStart(2, '0');
-      const episodeSlug = String(episodeNum).padStart(2, '0');
-      fids = seasonRes.data.file_list.filter(
-        (f) =>
-          f.file_name &&
-          (f.file_name.toLowerCase().includes(`s${seasonSlug}e${episodeSlug}`) ||
-            f.file_name.toLowerCase().includes(`s${seasonNum}e${episodeNum}`))
-      );
+    const pathPrefix = mediaType === 'tv' ? '/tv/t-' : '/movie/m-';
+    const linkRe = /href=["'](\/(movie|tv)\/(m|t)-[^"']+?-\d{4})["']/gi;
+    const candidates = [];
+    let m;
+    while ((m = linkRe.exec(html)) !== null) {
+      if (m[1].startsWith(pathPrefix) && !candidates.includes(m[1])) {
+        candidates.push(m[1]);
+      }
     }
 
-    const formattedCookie = uiToken.startsWith('ui=') ? uiToken : `ui=${uiToken}`;
-    for (const file of fids) {
-      const qualityUrl = `${FEBBOX_ORIGIN}/console/video_quality_list?fid=${encodeURIComponent(file.fid)}&share_key=${encodeURIComponent(shareKey)}`;
-      const qualityRes = await fetch(qualityUrl, {
-        headers: { Cookie: formattedCookie },
-      })
-        .then((r) => r.json())
+    for (const path of candidates.slice(0, 3)) {
+      const detailHtml = await fetch(`${SHOWBOX_ORIGIN}${path}`, { headers: BROWSER_HEADERS })
+        .then((r) => (r.ok ? r.text() : ''))
+        .catch(() => '');
+      const idMatch = detailHtml.match(/share_link[\s\S]{0,180}?['"]id['"]\s*:\s*(\d+)\s*,\s*['"]type['"]\s*:\s*(\d)/);
+      if (!idMatch) continue;
+
+      const shareJson = await fetch(
+        `${SHOWBOX_ORIGIN}/index/share_link?id=${encodeURIComponent(idMatch[1])}&type=${encodeURIComponent(idMatch[2])}`,
+        { headers: { ...BROWSER_HEADERS, 'X-Requested-With': 'XMLHttpRequest' } }
+      )
+        .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
 
-      if (!qualityRes || !qualityRes.html) continue;
-      const parsed = parseQualityHtmlBlocks(qualityRes.html);
-      for (const q of parsed) {
-        const isHls = /\.m3u8(\?|$)/i.test(q.url);
-        const isOrg = q.rawQuality === 'ORG' || q.rawQuality === 'ORIGINAL' || q.quality === 'ORG';
-        const sizeStr = q.size || cleanSizeLabel(file.file_size || file.size);
-        const sizeBytes = parseSizeToBytes(sizeStr);
-        streams.push({
-          url: q.url,
-          quality: q.quality,
-          isOrg,
-          size: sizeStr,
-          videoSizeBytes: Number.isFinite(sizeBytes) && sizeBytes < Number.MAX_SAFE_INTEGER ? sizeBytes : undefined,
-          filename: file.file_name || 'ShowBox Stream',
-          headers: VIDEO_HEADERS,
-          isHls,
-        });
-      }
+      const link = shareJson?.data?.link;
+      if (!link) continue;
+      const shareKey = String(link).split('/').filter(Boolean).pop();
+      const found = await resolveFilesFromShareKey(shareKey, mediaType, seasonNum, episodeNum, uiToken);
+      if (found.length > 0) return found;
     }
   } catch {
     // Soft fail
   }
-  return streams;
+  return [];
 }
 
 function processShowBoxResponse(data, mediaInfo, mediaType, seasonNum, episodeNum) {
@@ -288,6 +374,7 @@ export async function getNuvioShowboxStreams({
   ossGroup,
   playbackMode = 'both',
   tmdbApiKey = TMDB_API_KEY,
+  proxyBase = DEFAULT_API_BASE,
   debugOut = null,
 }) {
   const uiToken = decryptUiToken(token);
@@ -299,13 +386,14 @@ export async function getNuvioShowboxStreams({
       ? { title: tmdbInfo.title, year: tmdbInfo.year }
       : await fetchTMDBDetails(tmdbInfo.tmdbId, mediaType, tmdbApiKey);
 
+  const apiBase = String(proxyBase || DEFAULT_API_BASE).replace(/\/+$/, '');
   let proxyUrl;
   if (mediaType === 'tv' && season && episode) {
     proxyUrl = ossGroup
-      ? `${DEFAULT_API_BASE}/tv/${tmdbInfo.tmdbId}/oss=${encodeURIComponent(ossGroup)}/${season}/${episode}?cookie=${encodeURIComponent(uiToken)}`
-      : `${DEFAULT_API_BASE}/tv/${tmdbInfo.tmdbId}/${season}/${episode}?cookie=${encodeURIComponent(uiToken)}`;
+      ? `${apiBase}/tv/${tmdbInfo.tmdbId}/oss=${encodeURIComponent(ossGroup)}/${season}/${episode}?cookie=${encodeURIComponent(uiToken)}`
+      : `${apiBase}/tv/${tmdbInfo.tmdbId}/${season}/${episode}?cookie=${encodeURIComponent(uiToken)}`;
   } else {
-    proxyUrl = `${DEFAULT_API_BASE}/movie/${tmdbInfo.tmdbId}?cookie=${encodeURIComponent(uiToken)}`;
+    proxyUrl = `${apiBase}/movie/${tmdbInfo.tmdbId}?cookie=${encodeURIComponent(uiToken)}`;
   }
 
   let showboxId = null;
@@ -336,6 +424,12 @@ export async function getNuvioShowboxStreams({
     if (directStreams.length > 0) {
       streams = streams.concat(directStreams);
     }
+  }
+
+  if (streams.length === 0) {
+    const searchedStreams = await fallbackDirectShowboxSearch(mediaInfo, mediaType, season, episode, uiToken);
+    if (debugOut) debugOut.fallbackSearchCount = searchedStreams.length;
+    streams = streams.concat(searchedStreams);
   }
 
   const seenUrls = new Set();
