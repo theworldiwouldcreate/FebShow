@@ -147,6 +147,7 @@ export default {
                 episode: parsedId.episode,
                 ossGroup: cfg.oss || '',
                 playbackMode: cfg.pm || 'both',
+                tmdbApiKey: env.TMDB_API_KEY,
                 debugOut,
               })
             : Promise.resolve([]),
@@ -238,7 +239,7 @@ export default {
         const playbackMode = cfg.pm || 'both';
         const includeSubs = cfg.sub !== false;
 
-        const cacheKey = `nuvio:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}`;
+        const cacheKey = `showbox:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}`;
         let rawStreams = playbackCache.get(cacheKey);
 
         const subtitlePromise = includeSubs
@@ -260,6 +261,7 @@ export default {
             episode: parsedId.episode,
             ossGroup: cfg.oss || '',
             playbackMode,
+            tmdbApiKey: env.TMDB_API_KEY,
           });
           rawStreams = sortStreamsByStarTier(fetched);
 
