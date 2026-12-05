@@ -1,4 +1,4 @@
-import { parseQualityFromLabel, parseSizeToBytes, cleanSizeLabel } from '../providers/febbox.js';
+import { normalizeQuality, parseSizeToBytes, cleanSizeLabel } from '../providers/nuvioShowbox.js';
 import { getLanguageDisplay } from '../subtitles/fetcher.js';
 
 export const FORMATTER_IDS = new Set([
@@ -20,13 +20,12 @@ export const DEFAULT_FORMATTER = 'star-tiers';
 
 export function getStarRating(stream) {
   const isOrg = Boolean(stream.isOrg) || String(stream.quality || '').toUpperCase() === 'ORG';
-  const detectedFromName = stream.filename ? parseQualityFromLabel(stream.filename) : 'ORG';
   const effectiveRes =
     stream.quality && stream.quality !== 'ORG'
       ? stream.quality
-      : detectedFromName !== 'ORG'
-      ? detectedFromName
-      : 'Original';
+      : stream.filename
+      ? normalizeQuality(stream.filename)
+      : 'ORG';
 
   if (isOrg) {
     return {
@@ -107,7 +106,7 @@ export function extractMediaTags(stream, cleanTitle, addonLabel) {
   if (upper.includes('MULTI')) langs.push('Multi');
 
   const groupMatch = filename.match(/-([A-Za-z0-9]+)(?:\.[a-z0-9]{2,4})?$/);
-  const group = groupMatch ? groupMatch[1].toUpperCase() : stream.engine || 'FEBSHOW';
+  const group = groupMatch ? groupMatch[1].toUpperCase() : 'SHOWBOX';
   const brand = addonLabel ? `FebShow (${addonLabel})` : 'FebShow';
   const sizeLabel = cleanSizeLabel(stream.size) || 'N/A';
 
