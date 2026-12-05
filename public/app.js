@@ -3,7 +3,6 @@ const toggleTokenBtn = document.getElementById('toggleTokenBtn');
 const checkKeyBtn = document.getElementById('checkKeyBtn');
 const keyStatus = document.getElementById('keyStatus');
 const labelInput = document.getElementById('labelInput');
-const engineSelect = document.getElementById('engineSelect');
 const formatterSelect = document.getElementById('formatterSelect');
 const playbackSelect = document.getElementById('playbackSelect');
 const previewList = document.getElementById('previewList');
@@ -304,7 +303,6 @@ generateBtn.addEventListener('click', async () => {
       body: JSON.stringify({
         token,
         label: labelInput.value.trim(),
-        engineMode: engineSelect.value,
         formatter: formatterSelect.value,
         playbackMode: playbackSelect.value,
         includeSubs: subsToggle.checked,
