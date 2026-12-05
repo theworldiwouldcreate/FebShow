@@ -5,9 +5,9 @@ import {
   decodeConfigToken,
   hashToken,
 } from './config/crypto.js';
-import { resolveFebboxEngine, checkFebboxQuota, searchShowboxCatalog, PLAYBACK_MODE } from './providers/febbox.js';
-import { resolveNuvioShowboxEngine } from './providers/nuvioShowbox.js';
-import { parseStremioId, resolveMediaMeta, getAlternativeTitles } from './providers/tmdb.js';
+import { checkFebboxQuota } from './providers/febbox.js';
+import { getNuvioShowboxStreams } from './providers/nuvioShowbox.js';
+import { parseStremioId, resolveMediaMeta } from './providers/tmdb.js';
 import { fetchSubtitlesForMedia } from './subtitles/fetcher.js';
 import {
   FORMATTER_IDS,
@@ -40,139 +40,6 @@ function buildCleanTitle(meta, stremioType, season, episode) {
     return `${title} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
   }
   return meta?.year ? `${title} (${meta.year})` : title;
-}
-
-function deduplicateAndEnrichStreams(streams) {
-  const byPath = new Map();
-  const list = [];
-
-  for (const s of streams) {
-    if (!s?.url) continue;
-    const urlKey = s.url.split('?')[0];
-    const existing = byPath.get(urlKey);
-    if (existing) {
-      if (!existing.size && s.size) {
-        existing.size = s.size;
-        existing.videoSizeBytes = s.videoSizeBytes;
-      }
-      if (!existing.headers && s.headers) {
-        existing.headers = s.headers;
-      }
-      continue;
-    }
-    const clone = { ...s };
-    byPath.set(urlKey, clone);
-    list.push(clone);
-  }
-
-  const sizeByFileQual = new Map();
-  for (const s of list) {
-    if (s.size) {
-      const k = `${String(s.filename || '').toLowerCase()}|${s.quality}|${Boolean(s.isOrg)}`;
-      if (!sizeByFileQual.has(k)) {
-        sizeByFileQual.set(k, { size: s.size, videoSizeBytes: s.videoSizeBytes });
-      }
-    }
-  }
-  for (const s of list) {
-    if (!s.size) {
-      const k = `${String(s.filename || '').toLowerCase()}|${s.quality}|${Boolean(s.isOrg)}`;
-      const found = sizeByFileQual.get(k);
-      if (found) {
-        s.size = found.size;
-        s.videoSizeBytes = found.videoSizeBytes;
-      }
-    }
-  }
-
-  const seenCard = new Set();
-  const unique = [];
-  for (const s of list) {
-    const cardKey = `${String(s.filename || '').toLowerCase()}|${s.quality}|${Boolean(s.isOrg)}|${s.size || ''}`;
-    if (seenCard.has(cardKey)) continue;
-    seenCard.add(cardKey);
-    unique.push(s);
-  }
-
-  return unique;
-}
-
-/**
- * Resolve streams using the user's selected engine mode:
- * - 'showbox': Nuvio ShowBox engine only
- * - 'febbox':  FebBox direct catalog engine only
- * - 'dual':    Nuvio ShowBox first; if it fails or returns 0 streams, falls back to FebBox
- */
-async function resolveByEngineMode({
-  engineMode,
-  token,
-  meta,
-  stremioType,
-  season,
-  episode,
-  playbackMode,
-  ossGroup,
-  tmdbApiKey,
-  febboxDebug = null,
-  showboxDebug = null,
-}) {
-  let showboxStreams = [];
-  let febboxStreams = [];
-
-  if (engineMode === 'showbox') {
-    showboxStreams = await resolveNuvioShowboxEngine({
-      token,
-      tmdbInfo: meta,
-      stremioType,
-      season,
-      episode,
-      ossGroup,
-      debugOut: showboxDebug,
-    }).catch(() => []);
-    return { streams: showboxStreams, showboxStreams, febboxStreams };
-  }
-
-  if (engineMode === 'febbox') {
-    const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, tmdbApiKey);
-    febboxStreams = await resolveFebboxEngine({
-      token,
-      tmdbInfo: { ...meta, altTitles },
-      stremioType,
-      season,
-      episode,
-      playbackMode,
-      debugOut: febboxDebug,
-    }).catch(() => []);
-    return { streams: febboxStreams, showboxStreams, febboxStreams };
-  }
-
-  // Default ('dual'): Try Nuvio ShowBox first; if it fails or returns empty, let FebBox handle it
-  showboxStreams = await resolveNuvioShowboxEngine({
-    token,
-    tmdbInfo: meta,
-    stremioType,
-    season,
-    episode,
-    ossGroup,
-    debugOut: showboxDebug,
-  }).catch(() => []);
-
-  if (showboxStreams.length > 0) {
-    return { streams: showboxStreams, showboxStreams, febboxStreams };
-  }
-
-  const altTitles = await getAlternativeTitles(meta.tmdbId, meta.tmdbType, tmdbApiKey);
-  febboxStreams = await resolveFebboxEngine({
-    token,
-    tmdbInfo: { ...meta, altTitles },
-    stremioType,
-    season,
-    episode,
-    playbackMode,
-    debugOut: febboxDebug,
-  }).catch(() => []);
-
-  return { streams: febboxStreams, showboxStreams, febboxStreams };
 }
 
 export default {
@@ -225,10 +92,9 @@ export default {
         }
 
         const formatter = FORMATTER_IDS.has(body?.formatter) ? body.formatter : DEFAULT_FORMATTER;
-        const playbackMode = Object.values(PLAYBACK_MODE).includes(body?.playbackMode)
+        const playbackMode = ['both', 'direct', 'experimental-hls'].includes(body?.playbackMode)
           ? body.playbackMode
-          : PLAYBACK_MODE.BOTH;
-        const engineMode = ['dual', 'febbox', 'showbox'].includes(body?.engineMode) ? body.engineMode : 'dual';
+          : 'both';
         const includeSubs = body?.includeSubs !== false;
         const preferredLangs = Array.isArray(body?.preferredLangs) ? body.preferredLangs.slice(0, 8) : [];
         const label = String(body?.label || '').trim().slice(0, 32);
@@ -240,7 +106,6 @@ export default {
             n: label,
             f: formatter,
             pm: playbackMode,
-            em: engineMode,
             sub: includeSubs,
             langs: preferredLangs,
             oss: ossGroup,
@@ -252,7 +117,6 @@ export default {
           configToken,
           formatter,
           playbackMode,
-          engineMode,
           includeSubs,
         });
       } catch {
@@ -260,7 +124,6 @@ export default {
       }
     }
 
-    // Diagnostic route: /:configToken/debug?id=tt1819509:1:1&type=series
     const debugMatch = pathname.match(/^\/([^/]+)\/debug$/);
     if (debugMatch) {
       try {
@@ -272,28 +135,21 @@ export default {
         const testType = url.searchParams.get('type') || (testId.includes(':') ? 'series' : 'movie');
         const parsedId = parseStremioId(testId);
         const meta = await resolveMediaMeta(parsedId, testType, env.TMDB_API_KEY);
-        const quota = await checkFebboxQuota(cfg.t);
-        const searchHits = meta ? await searchShowboxCatalog(meta.title) : [];
-        const febboxDebug = {};
-        const showboxDebug = {};
-        const engineMode = cfg.em || 'dual';
+        const debugOut = {};
 
-        const [engineRes, subsRes] = await Promise.allSettled([
+        const [streamsRaw, subtitles] = await Promise.all([
           meta
-            ? resolveByEngineMode({
-                engineMode,
+            ? getNuvioShowboxStreams({
                 token: cfg.t,
-                meta,
+                tmdbInfo: meta,
                 stremioType: testType,
                 season: parsedId.season,
                 episode: parsedId.episode,
-                playbackMode: cfg.pm || 'both',
                 ossGroup: cfg.oss || '',
-                tmdbApiKey: env.TMDB_API_KEY,
-                febboxDebug,
-                showboxDebug,
+                playbackMode: cfg.pm || 'both',
+                debugOut,
               })
-            : Promise.resolve({ streams: [], showboxStreams: [], febboxStreams: [] }),
+            : Promise.resolve([]),
           meta
             ? fetchSubtitlesForMedia({
                 stremioType: testType,
@@ -305,27 +161,15 @@ export default {
             : Promise.resolve([]),
         ]);
 
-        const resolved =
-          engineRes.status === 'fulfilled'
-            ? engineRes.value
-            : { streams: [], showboxStreams: [], febboxStreams: [] };
-
-        const merged = sortStreamsByStarTier(deduplicateAndEnrichStreams(resolved.streams));
+        const sorted = sortStreamsByStarTier(streamsRaw);
 
         return jsonResponse({
           ok: true,
-          engineMode,
-          formatter: cfg.f || DEFAULT_FORMATTER,
-          quota,
           meta,
-          showboxCatalogHits: searchHits.length,
-          showboxCount: resolved.showboxStreams.length,
-          febboxCount: resolved.febboxStreams.length,
-          subtitlesCount: subsRes.status === 'fulfilled' ? subsRes.value.length : 0,
-          mergedQualities: merged.map((s) => `${s.isOrg ? 'ORG' : s.quality} (${s.size || 'N/A'}) [${s.engine}]`),
-          febboxRawHtml: febboxDebug.rawQualityHtml || null,
-          febboxDebug,
-          showboxDebug,
+          streamsCount: sorted.length,
+          subtitlesCount: subtitles.length,
+          qualities: sorted.map((s) => `${s.isOrg ? 'ORG' : s.quality} (${s.size || 'N/A'})`),
+          debugOut,
         });
       } catch (err) {
         return jsonResponse({ ok: false, error: String(err?.message || err) }, 500);
@@ -344,7 +188,6 @@ export default {
       );
     }
 
-    // Matches both /:token/subtitles/:type/:id.json AND /:token/subtitles/:type/:id/:extraArgs.json
     const subsMatch = pathname.match(/^\/([^/]+)\/subtitles\/(movie|series)\/([^/]+)(?:\/[^/]+)?\.json$/);
     if (subsMatch) {
       try {
@@ -375,7 +218,6 @@ export default {
       }
     }
 
-    // Matches both /:token/stream/:type/:id.json AND /:token/stream/:type/:id/:extraArgs.json
     const streamMatch = pathname.match(/^\/([^/]+)\/stream\/(movie|series)\/([^/]+)(?:\/[^/]+)?\.json$/);
     if (streamMatch) {
       try {
@@ -393,11 +235,10 @@ export default {
 
         const cleanTitle = buildCleanTitle(meta, type, parsedId.season, parsedId.episode);
         const tokenHash = await hashToken(cfg.t);
-        const playbackMode = cfg.pm || PLAYBACK_MODE.BOTH;
-        const engineMode = cfg.em || 'dual';
+        const playbackMode = cfg.pm || 'both';
         const includeSubs = cfg.sub !== false;
 
-        const cacheKey = `v4:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}:${engineMode}`;
+        const cacheKey = `nuvio:${tokenHash}:${meta.tmdbId}:${type}:${parsedId.season || ''}:${parsedId.episode || ''}:${playbackMode}`;
         let rawStreams = playbackCache.get(cacheKey);
 
         const subtitlePromise = includeSubs
@@ -411,19 +252,16 @@ export default {
           : Promise.resolve([]);
 
         if (!rawStreams) {
-          const resolved = await resolveByEngineMode({
-            engineMode,
+          const fetched = await getNuvioShowboxStreams({
             token: cfg.t,
-            meta,
+            tmdbInfo: meta,
             stremioType: type,
             season: parsedId.season,
             episode: parsedId.episode,
-            playbackMode,
             ossGroup: cfg.oss || '',
-            tmdbApiKey: env.TMDB_API_KEY,
+            playbackMode,
           });
-
-          rawStreams = sortStreamsByStarTier(deduplicateAndEnrichStreams(resolved.streams));
+          rawStreams = sortStreamsByStarTier(fetched);
 
           if (rawStreams.length > 0) {
             playbackCache.set(cacheKey, rawStreams, 5 * 60 * 1000);
